@@ -15819,14 +15819,26 @@ function PublicTMSignForm({ticketId}){
 
   if(loading)return<div style={{background:s.bg,minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",fontFamily:"system-ui"}}><div style={{color:"#F0F4FF"}}>Loading ticket...</div></div>;
   if(err&&!ticket)return<div style={{background:s.bg,minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",fontFamily:"system-ui",padding:20}}><div style={{background:s.card,borderRadius:16,padding:32,maxWidth:400,textAlign:"center"}}><div style={{fontSize:40}}>⚠️</div><div style={{color:"#F0F4FF",fontWeight:700,margin:"8px 0"}}>{err}</div></div></div>;
+  function printCopy(){
+    try{
+      const v=tmTicketViewFromRow(ticket,project||{},[]);
+      const html=tmTicketPrintHtml(v,project||{});
+      const w=window.open("","_blank");if(!w){alert("Pop-up blocked — allow pop-ups to print.");return;}
+      w.document.write(html);w.document.close();
+    }catch(e){alert("Couldn't build the printable copy: "+e.message);}
+  }
   if(submitted)return(
     <div style={{background:s.bg,minHeight:"100vh",fontFamily:"system-ui",padding:20}}>
       <div style={{maxWidth:560,margin:"0 auto",background:s.card,borderRadius:16,padding:32,textAlign:"center",border:"1px solid #34D39940"}}>
+        <div style={{background:"#fff",borderRadius:10,padding:"6px 10px",display:"inline-block",marginBottom:12}}><img src={AIME_LOGO} alt="AIME" style={{height:36,width:"auto",display:"block"}}/></div>
         <div style={{fontSize:48,marginBottom:12}}>✅</div>
-        <div style={{fontSize:20,fontWeight:800,color:"#34D399",marginBottom:8}}>Ticket Signed!</div>
-        <div style={{color:"#7080A0",marginBottom:16}}>T&M Ticket {ticket?.ticket_no} has been signed and saved.</div>
+        <div style={{fontSize:20,fontWeight:800,color:"#34D399",marginBottom:8}}>Ticket Signed</div>
+        <div style={{color:"#7080A0",marginBottom:6}}>T&M Ticket {ticket?.ticket_no} · {project?.name||""} · {ticket?.ticket_date||""}</div>
+        <div style={{color:"#C8D4F0",fontWeight:800,fontSize:18,marginBottom:14}}>{"$"+Number(ticket?.grand_total||ticket?.total||0).toLocaleString("en-US",{minimumFractionDigits:2})}</div>
         {ticket?.client_signature&&<div style={{background:"#fff",borderRadius:10,padding:8,marginTop:8}}><img src={ticket.client_signature} alt="sig" style={{maxHeight:80,width:"100%",objectFit:"contain"}}/></div>}
-        <div style={{fontSize:12,color:"#555",marginTop:12}}>You may close this window.</div>
+        {ticket?.client_contact&&<div style={{fontSize:12,color:"#7080A0",marginTop:6}}>Signed by {ticket.client_contact}{ticket.client_signed_at?" · "+new Date(ticket.client_signed_at).toLocaleString():""}</div>}
+        <button onClick={printCopy} style={{marginTop:18,width:"100%",padding:"13px",borderRadius:12,border:"none",background:"#1f3864",color:"#fff",fontSize:15,fontWeight:800,cursor:"pointer",fontFamily:"inherit"}}>🖨️ Print / Save as PDF</button>
+        <div style={{fontSize:12,color:"#555",marginTop:12}}>A full itemized copy opens in a new tab.</div>
       </div>
     </div>
   );
@@ -25661,6 +25673,26 @@ function TMTicketForm({project,user,ticket,onBack,onSaved}){
     setSaving(false);
   }
 
+  // Email the ticket to the client as a link (mailto: can't carry files). The link
+  // opens the public ticket page: review + sign if unsigned, print/save if signed.
+  function emailTicket(){
+    if(isNew){alert("Save the ticket first — the link needs a ticket ID.");return;}
+    const link=`${window.location.origin}${window.location.pathname}?tmsign=${ticket?.id}`;
+    const to=(bsEmail||ticket?.client_email||project.client_email||"").trim();
+    const money=(n)=>"$"+Number(n||0).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+    const signed=!!clientSig;
+    const subj=`T&M Ticket ${ticketNo||""} — ${project.name} — ${ticketDate||""}`;
+    const body=[
+      `${customerContact?customerContact.split("/")[0].trim()+",":"Hello,"}`,"",
+      `Please find the Time & Materials ticket for ${project.name}${location?" ("+location+")":""} dated ${ticketDate||""} at the link below.`,"",
+      link,"",
+      `Total: ${money(grandTotal)}`,"",
+      signed?"The page includes a Print / Save as PDF button for your records.":"You can review the itemized charges and sign directly on that page — no login needed. It also has a Print / Save as PDF button.","",
+      "Please let me know if you have any questions.","",
+      user.name||"","Atlantic Industrial Mechanical & Environmental",
+    ].join("\n");
+    window.location.href=`mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}`;
+  }
   function printTicket(){
     const v={ticketNo,ticketDate,status,customer,customerContact,poNumber,afeNumber,workOrder,location,changeOrderId,cos,user,description,notes,
       labor,workers,laborName,equipName,laborRowAmt,perDiemRow,perDiemHeads,perDiemAmt,totalRegHrs,totalOtHrs,totalTrvHrs,laborTotal,
@@ -26293,7 +26325,10 @@ function TMTicketForm({project,user,ticket,onBack,onSaved}){
 
         </div>
         {readOnly?(
-          <button onClick={printTicket} style={{...primBtn,borderRadius:14,background:"#1f3864",fontSize:15,marginTop:16}}>🖨️ Print</button>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginTop:16}}>
+            <button onClick={printTicket} style={{...primBtn,borderRadius:14,background:"#1f3864",fontSize:15}}>🖨️ Print</button>
+            <button onClick={emailTicket} style={{...primBtn,borderRadius:14,background:T.blueLow,color:T.blue,border:`1px solid ${T.blue}40`,fontSize:15}}>📧 Email to Client</button>
+          </div>
         ):(<>
         {/* Action buttons.
             A ticket used to save as "draft" and stay there — nothing ever set
@@ -26313,6 +26348,9 @@ function TMTicketForm({project,user,ticket,onBack,onSaved}){
             🖨️ Print
           </button>
         </div>
+        {!isNew&&<button onClick={emailTicket} style={{...primBtn,borderRadius:14,background:T.blueLow,color:T.blue,border:`1px solid ${T.blue}40`,fontSize:14,marginTop:10}}>
+          📧 Email Ticket to Client{bsEmail?` (${bsEmail})`:""}
+        </button>}
 
         {status==="draft"&&<div style={{fontSize:11.5,color:T.yellow,marginTop:8,lineHeight:1.6,textAlign:"center"}}>
           This is a draft — it won't reach a PM until you submit it.
