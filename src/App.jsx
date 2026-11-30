@@ -25978,7 +25978,7 @@ function TMTicketForm({project,user,ticket,onBack,onSaved}){
               <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8}}>
                 <div><label style={lbl}>Unit</label>
                   <select value={r.unit} onChange={e=>updateRow(setEquipment,r.id,"unit",e.target.value)} style={{...ri,width:"100%"}}>
-                    {["Hours","Days","Week","Weeks","Month","Miles","EA"].map(u=><option key={u}>{u}</option>)}
+                    {["Hours","Days","Week","Weeks","Month","Miles","FT","EA"].map(u=><option key={u}>{u}</option>)}
                   </select>
                 </div>
                 <div><label style={lbl}>Qty</label>
