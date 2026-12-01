@@ -10194,7 +10194,10 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
   // A card is "ours" when its job is in this division. A borrowed card is one
   // of our crew's days worked on another division's job — shown read-only so
   // the home PM sees the whole week, but approved over there.
-  const isOurs=(c)=>!division||cardDiv(c)===division;
+  // A holiday card has no job, so it belongs with the worker: show it wherever
+  // that worker's week is shown (an admin's card may carry another division).
+  const isOurs=(c)=>!division||cardDiv(c)===division||(c.source==="holiday"&&(ourCrewNames.has(c.worker_name)||c.worker_name===user?.name));
+  const ourCrewNames=useMemo(()=>{const s=new Set();cards.forEach(c=>{if(cardDiv(c)===division&&c.source!=="holiday")s.add(c.worker_name);});profiles.forEach(p=>{if(p.division===division)s.add(p.name);});return s;},[cards,profiles,projects,division]);
   // Our crew = profile in this division, or anyone with a card on one of our jobs in range.
   const ourCrew=useMemo(()=>{const s=new Set();cards.forEach(c=>{if(cardDiv(c)===division)s.add(c.worker_name);});profiles.forEach(p=>{if(p.division===division)s.add(p.name);});return s;},[cards,profiles,projects,division]);
   const isBorrowed=(c)=>!!division&&!isOurs(c)&&(profDiv(c.worker_name)===division||(extraDivs.includes(cardDiv(c))&&ourCrew.has(c.worker_name)));
