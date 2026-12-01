@@ -9976,8 +9976,8 @@ function printEmployeeTimecards(cards,from,to,selectedJobs,projects,preOpenedWin
       ||(c.source==="shop"?String(c.notes||"").match(/Shop labor — ([^\s·]+)/)?.[1]:null);
     const rig=c.rig_day?1:0,rigPay=0;
     byEmployee[name].entries.push({...c,reg,ot,travel,total,rig,rigPay,
-      projName:proj?.name||shopName||"General",
-      projAfe:proj?.afe||(shopName?"Shop":"")});
+      projName:c.source==="holiday"?`HOLIDAY — ${String(c.notes||"").replace(/^Holiday\s*[—-]\s*/,"").split(" · ")[0]||""}`:(proj?.name||shopName||"General"),
+      projAfe:c.source==="holiday"?"Holiday":(proj?.afe||(shopName?"Shop":""))});
     byEmployee[name].reg+=reg;byEmployee[name].ot+=ot;byEmployee[name].travel+=travel;byEmployee[name].total+=total;
     byEmployee[name].rig=(byEmployee[name].rig||0)+rig;byEmployee[name].rigPay=(byEmployee[name].rigPay||0)+rigPay;
   });
@@ -10242,7 +10242,10 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
   },[fromDate,toDate]);
 
   /* One lookup for both kinds of card. */
+  const isHoliday=(c)=>c.source==="holiday";
+  const holidayName=(c)=>String(c.notes||"").replace(/^Holiday\s*[—-]\s*/,"").split(" · ")[0]||"Holiday";
   const jobOf=(c)=>{
+    if(isHoliday(c))return `🎉 ${holidayName(c)}`;
     if(c.project_id)return (projects.find(p=>p.id===c.project_id)||{}).name||null;
     if(c.mfg_job_id)return (mfgJobs.find(j=>j.id===c.mfg_job_id)||{}).job_number||"Shop";
     // Backfilled cards predate mfg_job_id being set; the note carries the job.
@@ -10288,6 +10291,40 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
   const [draft,setDraft]=useState({});
   const [saving,setSaving]=useState(false);
   const [showAdd,setShowAdd]=useState(false);
+  // Holiday pay: one card per worker, N regular hours, no job, approved on creation.
+  const [showHol,setShowHol]=useState(false);
+  const [hol,setHol]=useState({date:today(),name:"",hours:"8",picked:{}});
+  const holidayCrew=useMemo(()=>{
+    const s=new Set();cards.forEach(c=>{if(inDivision(c))s.add(c.worker_name);});
+    profiles.forEach(p=>{if(!division||p.division===division)if(p.name)s.add(p.name);});
+    return [...s].filter(Boolean).sort();
+  },[cards,profiles,division,extraDivs]);
+  async function saveHoliday(){
+    const names=Object.keys(hol.picked).filter(n=>hol.picked[n]);
+    const hrs=parseFloat(hol.hours)||0;
+    if(!hol.date||!hol.name.trim()){setErr("Pick the date and name the holiday.");return;}
+    if(!names.length){setErr("Pick at least one employee.");return;}
+    if(hrs<=0){setErr("Holiday hours must be more than 0.");return;}
+    const dup=names.filter(n=>cards.some(c=>c.worker_name===n&&c.date===hol.date&&isHoliday(c)));
+    const todo=names.filter(n=>!dup.includes(n));
+    if(!todo.length){setErr("Everyone picked already has holiday pay on that date.");return;}
+    if(!window.confirm(`Give ${todo.length} employee${todo.length===1?"":"s"} ${hrs} regular hours of holiday pay for ${hol.name.trim()} (${hol.date})?${dup.length?`\n\nSkipping ${dup.length} who already have it.`:""}`))return;
+    setSaving(true);
+    try{
+      const made=[];
+      for(const n of todo){
+        const body={worker_name:n,date:hol.date,project_id:null,mfg_job_id:null,division:division||null,
+          classification:(profiles.find(p=>p.name===n)||{}).classification||null,
+          reg_hours:hrs,ot_hours:0,travel_hours:0,total_hours:hrs,
+          source:"holiday",status:"approved",approved_by:user.name,approved_at:new Date().toISOString(),
+          notes:`Holiday — ${hol.name.trim()} · added by ${user.name}`};
+        const res=await tcCreate(body);const row=Array.isArray(res)?res[0]:res;made.push(row||body);
+      }
+      setCards(cs=>[...made,...cs]);
+      setShowHol(false);setHol({date:today(),name:"",hours:"8",picked:{}});
+    }catch(e){setErr(e.message);}
+    setSaving(false);
+  }
   const [openWorker,setOpenWorker]=useState(null);   // worker name expanded in the summary list
   const [grid,setGrid]=useState({});                  // {cardId:{reg_hours,ot_hours,travel_hours}} unsaved edits
   const [gridNote,setGridNote]=useState("");
@@ -10682,7 +10719,9 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
                         <input type="date" value={dateV} onChange={e=>setCell(c,'date',e.target.value)} style={{...inp,padding:'6px 4px',fontSize:11.5,flex:1,...(changed?{borderColor:T.blue,background:T.blueLow}:{})}}/>
                       </div>
                       :<div style={{fontSize:12,color:T.text,fontWeight:700}}>{dow} <span style={{color:T.muted,fontWeight:500}}>{dateV.slice(5).replace('-','/')}</span></div>}
-                    {canEdit
+                    {isHoliday(c)
+                      ?<div style={{fontSize:11.5,fontWeight:800,color:T.purple,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}} title="Holiday pay">🎉 {holidayName(c)}</div>
+                      :canEdit
                       ?<select value={jobKey} onChange={e=>setCell(c,'job',e.target.value)} style={{...inp,padding:'6px 6px',fontSize:11.5,...(changed?{borderColor:T.blue,background:T.blueLow}:{})}}>
                         <option value="">— no job —</option>
                         {!jobKnown&&<option value={jobKey}>{jobOf(c)||'(inactive job)'}</option>}
@@ -10745,6 +10784,36 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
 
         {/* Add a card by hand (missed day, no report filed) */}
         {canEdit&&<div style={{margin:'14px 0 8px'}}>
+          {!showHol&&<button onClick={()=>{setShowHol(true);setShowAdd(false);}} style={{...ghostBtn,width:'100%',fontSize:12,borderColor:T.purple,color:T.purple,marginBottom:8}}>🎉 Add Holiday Pay</button>}
+          {showHol&&<div style={{...cardS,borderLeft:`3px solid ${T.purple}`,marginBottom:10}}>
+            <div style={{fontSize:12,fontWeight:800,color:T.purple,marginBottom:10}}>🎉 Holiday Pay</div>
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1.4fr 70px',gap:8,marginBottom:10}}>
+              <div><label style={lbl}>Date *</label><input type="date" value={hol.date} onChange={e=>setHol(h=>({...h,date:e.target.value}))} style={inp}/></div>
+              <div><label style={lbl}>Holiday *</label><input list="holiday-names" value={hol.name} onChange={e=>setHol(h=>({...h,name:e.target.value}))} placeholder="e.g. Christmas Day" style={inp}/>
+                <datalist id="holiday-names">{["New Year's Day","Memorial Day","Independence Day","Labor Day","Thanksgiving","Day after Thanksgiving","Christmas Eve","Christmas Day"].map(n=><option key={n} value={n}/>)}</datalist></div>
+              <div><label style={lbl}>Reg hrs</label><input type="number" step="0.5" value={hol.hours} onChange={e=>setHol(h=>({...h,hours:e.target.value}))} style={{...inp,textAlign:'center',fontWeight:800}}/></div>
+            </div>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}}>
+              <label style={lbl}>Employees ({Object.values(hol.picked).filter(Boolean).length} of {holidayCrew.length})</label>
+              <div style={{display:'flex',gap:6}}>
+                <button onClick={()=>setHol(h=>({...h,picked:Object.fromEntries(holidayCrew.map(n=>[n,true]))}))} style={{...ghostBtn,padding:'3px 9px',fontSize:11}}>All</button>
+                <button onClick={()=>setHol(h=>({...h,picked:{}}))} style={{...ghostBtn,padding:'3px 9px',fontSize:11}}>None</button>
+              </div>
+            </div>
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:4,maxHeight:260,overflowY:'auto',marginBottom:10}}>
+              {holidayCrew.map(n=>{const has=cards.some(c=>c.worker_name===n&&c.date===hol.date&&isHoliday(c));return(
+                <label key={n} style={{display:'flex',alignItems:'center',gap:6,fontSize:12,color:has?T.muted:T.text,padding:'4px 6px',borderRadius:6,background:hol.picked[n]?T.purple+"18":'transparent',cursor:'pointer'}}>
+                  <input type="checkbox" checked={!!hol.picked[n]} onChange={e=>setHol(h=>({...h,picked:{...h.picked,[n]:e.target.checked}}))} style={{accentColor:T.purple}}/>
+                  <span style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{n}</span>{has&&<span style={{fontSize:9,color:T.muted}}>has it</span>}
+                </label>);})}
+              {holidayCrew.length===0&&<div style={{fontSize:12,color:T.muted,gridColumn:'1 / -1'}}>No employees found for this division yet.</div>}
+            </div>
+            <div style={{fontSize:11,color:T.muted,marginBottom:10}}>Adds one approved time card per employee: {hol.hours||0} regular hours, no job, marked "Holiday — {hol.name||"…"}". Prints on the time card as HOLIDAY.</div>
+            <div style={{display:'flex',gap:8}}>
+              <button onClick={saveHoliday} disabled={saving} style={{...primBtn,flex:2,borderRadius:10,background:T.purple}}>{saving?"Saving…":"🎉 Add Holiday Pay"}</button>
+              <button onClick={()=>setShowHol(false)} style={{...ghostBtn,flex:1,textAlign:'center'}}>Cancel</button>
+            </div>
+          </div>}
           {!showAdd&&<button onClick={()=>setShowAdd(true)} style={{...ghostBtn,width:'100%',fontSize:12,borderColor:T.green,color:T.green}}>+ Add Time Card Manually</button>}
           {showAdd&&<div style={{...cardS,borderLeft:`3px solid ${T.green}`}}>
             <div style={{fontSize:12,fontWeight:800,color:T.green,marginBottom:10}}>Add Time Card</div>
