@@ -10293,12 +10293,20 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
   const [showAdd,setShowAdd]=useState(false);
   // Holiday pay: one card per worker, N regular hours, no job, approved on creation.
   const [showHol,setShowHol]=useState(false);
-  const [hol,setHol]=useState({date:today(),name:"",hours:"8",picked:{}});
+  const [hol,setHol]=useState({date:today(),name:"",hours:"8",picked:{},extra:[],addName:""});
+  // Who to offer: this division's crew, anyone with a card in view, you (admins
+  // aren't tied to a division), and anyone added by name below.
   const holidayCrew=useMemo(()=>{
     const s=new Set();cards.forEach(c=>{if(inDivision(c))s.add(c.worker_name);});
     profiles.forEach(p=>{if(!division||p.division===division)if(p.name)s.add(p.name);});
+    if(user?.name)s.add(user.name);
+    (hol.extra||[]).forEach(n=>s.add(n));
     return [...s].filter(Boolean).sort();
-  },[cards,profiles,division,extraDivs]);
+  },[cards,profiles,division,extraDivs,user?.name,hol.extra]);
+  function addHolName(){
+    const n=(hol.addName||"").trim();if(!n)return;
+    setHol(h=>({...h,extra:[...new Set([...(h.extra||[]),n])],picked:{...h.picked,[n]:true},addName:""}));
+  }
   async function saveHoliday(){
     const names=Object.keys(hol.picked).filter(n=>hol.picked[n]);
     const hrs=parseFloat(hol.hours)||0;
@@ -10321,7 +10329,7 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
         const res=await tcCreate(body);const row=Array.isArray(res)?res[0]:res;made.push(row||body);
       }
       setCards(cs=>[...made,...cs]);
-      setShowHol(false);setHol({date:today(),name:"",hours:"8",picked:{}});
+      setShowHol(false);setHol({date:today(),name:"",hours:"8",picked:{},extra:[],addName:""});
     }catch(e){setErr(e.message);}
     setSaving(false);
   }
@@ -10807,6 +10815,11 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
                   <span style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{n}</span>{has&&<span style={{fontSize:9,color:T.muted}}>has it</span>}
                 </label>);})}
               {holidayCrew.length===0&&<div style={{fontSize:12,color:T.muted,gridColumn:'1 / -1'}}>No employees found for this division yet.</div>}
+            </div>
+            <div style={{display:'flex',gap:6,marginBottom:10}}>
+              <input list="holiday-add-names" value={hol.addName} onChange={e=>setHol(h=>({...h,addName:e.target.value}))} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();addHolName();}}} placeholder="Add someone not listed (any division)…" style={{...inp,flex:1,fontSize:12}}/>
+              <datalist id="holiday-add-names">{profiles.filter(p=>p.name&&!holidayCrew.includes(p.name)).map(p=><option key={p.id||p.name} value={p.name}>{p.division||""}</option>)}</datalist>
+              <button onClick={addHolName} style={{...ghostBtn,padding:'6px 12px',fontSize:12}}>+ Add</button>
             </div>
             <div style={{fontSize:11,color:T.muted,marginBottom:10}}>Adds one approved time card per employee: {hol.hours||0} regular hours, no job, marked "Holiday — {hol.name||"…"}". Prints on the time card as HOLIDAY.</div>
             <div style={{display:'flex',gap:8}}>
