@@ -865,6 +865,11 @@ async function compressImg(file,maxW=900,q=0.65){return new Promise(res=>{const 
 async function fetchWeather(location){const gR=await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(location)}&count=1&language=en&format=json`);const gD=await gR.json();if(!gD.results?.length)throw new Error(`Cannot find: "${location}"`);const{latitude:lat,longitude:lon,name,admin1}=gD.results[0];const wR=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,weathercode,windspeed_10m,precipitation&daily=temperature_2m_max,temperature_2m_min,precipitation_sum,weathercode&timezone=auto&temperature_unit=fahrenheit&windspeed_unit=mph&precipitation_unit=inch&forecast_days=1`);const wD=await wR.json();return{...wD,locationName:`${name}, ${admin1}`};}
 // Alerts go only to the people a thing concerns. `to` is a name or a list of names;
 // `except` (usually whoever did the action) is left off. With nobody to tell, nothing is sent.
+/* Compact dollars for stat tiles: $850 · $47.7k · $1.15M */
+function moneyK(n){const v=Math.abs(Number(n)||0);const s=Number(n)<0?"-":"";
+  if(v>=1e6)return s+"$"+(v/1e6).toFixed(2).replace(/\.?0+$/,"")+"M";
+  if(v>=1e3)return s+"$"+(v/1e3).toFixed(1).replace(/\.0$/,"")+"k";
+  return s+"$"+v.toFixed(2);}
 async function notify(type,title,body,extra={}){
   const {to,except,...rest}=extra||{};
   const names=[...new Set((Array.isArray(to)?to:[to]).filter(Boolean).map(String))].filter(n=>n!==except);
@@ -3082,7 +3087,7 @@ function DivisionScreen({user,projects,onSelect,onLogout,onCrew,onDash,onTimeCar
                     [stats?.mfg?"Labor Logs":(stats?.tm>0?"Reports + T&M":"Reports"),stats?.reports||0,T.green],
                     // Dailies plus submitted T&M tickets. Not invoiced money —
                     // Billing is where that lives.
-                    ["Work Logged","$"+(stats?.billed>=1000?(stats.billed/1000).toFixed(1)+"k":fmt(stats?.billed||0)),T.blue]].map(([l,v,c])=>(
+                    ["Work Logged",moneyK(stats?.billed||0),T.blue]].map(([l,v,c])=>(
                     <div key={l} style={{textAlign:"center"}}>
                       <div style={{fontSize:15,fontWeight:800,color:c}}>{v}</div>
                       <div style={{fontSize:9,color:T.muted,textTransform:"uppercase",letterSpacing:"0.6px",marginTop:2}}>{l}</div>
@@ -4182,7 +4187,7 @@ function JobCard({p,onSelect,divColor}){
   const actLabel=daysSince===null?"No reports yet":daysSince===0?"Today":daysSince===1?"Yesterday":`${daysSince}d ago`;
   const c=divColor||T.orange;
   const billedAmt=p._billed||0;
-  const billedFmt=billedAmt>=1000?(billedAmt/1000).toFixed(1)+"k":fmt(billedAmt);
+  const billedFmt=moneyK(billedAmt).slice(1);
   return(
     <div onClick={()=>onSelect(p)} style={{background:T.card,border:`1px solid ${T.border}`,borderRadius:16,marginBottom:10,cursor:"pointer",overflow:"hidden",opacity:isArchived?0.55:1}}>
       <div style={{height:3,background:isArchived?T.border:`linear-gradient(90deg,${c},${c}88)`}}/>
@@ -4223,7 +4228,7 @@ function JobCard({p,onSelect,divColor}){
           <div style={{display:"flex",alignItems:"center",gap:6}}>
             <div style={{width:6,height:6,borderRadius:"50%",background:actColor,flexShrink:0}}/>
             <span style={{fontSize:11,fontWeight:600,color:actColor}}>{actLabel}</span>
-            {p._pendingCOTotal>0&&<span style={{fontSize:10,color:T.orange,fontWeight:700,marginLeft:4}}>+${(p._pendingCOTotal/1000).toFixed(1)}k pending</span>}
+            {p._pendingCOTotal>0&&<span style={{fontSize:10,color:T.orange,fontWeight:700,marginLeft:4}}>+{moneyK(p._pendingCOTotal)} pending</span>}
           </div>
           <div style={{display:"flex",alignItems:"center",gap:6,background:c+"15",border:`1px solid ${c}40`,borderRadius:10,padding:"7px 12px"}}>
             <span style={{fontSize:12,fontWeight:700,color:c}}>Enter Job</span>
@@ -15162,7 +15167,7 @@ function ProjectDetail({project:initP,user,onBack,onProjectUpdated,isOnline=true
             {hasRateSheetChoice(project)&&<span style={{...pill(project.rate_sheet==="mechanical"?T.blue:T.orange),fontSize:10}} title="Set on Edit Job">💲 {rateSheetLabel(project)}</span>}
           </div>
         </div>
-        <StatBar items={[{label:"Reports",val:reports.length,color:divMeta.color},{label:"Labor",val:"$"+(tot.l>=1000?(tot.l/1000).toFixed(1)+"k":fmt(tot.l)),color:T.green},{label:"Equip",val:"$"+(tot.e>=1000?(tot.e/1000).toFixed(1)+"k":fmt(tot.e)),color:T.yellow},{label:"Total",val:"$"+(tot.g>=1000?(tot.g/1000).toFixed(1)+"k":fmt(tot.g)),color:T.blue}]}/>
+        <StatBar items={[{label:"Reports",val:reports.length,color:divMeta.color},{label:"Labor",val:moneyK(tot.l),color:T.green},{label:"Equip",val:moneyK(tot.e),color:T.yellow},{label:"Total",val:moneyK(tot.g),color:T.blue}]}/>
         <JobRemainingBar project={project} user={user} refreshKey={reports.length+":"+tab} workLogged={tot.g}/>
         {/* Five groups, then the tabs inside the chosen group. 17 chips in a
             row did not fit a phone. */}
