@@ -10310,6 +10310,8 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
   const ourCrew=useMemo(()=>{const s=new Set();cards.forEach(c=>{if(cardDiv(c)===division)s.add(c.worker_name);});profiles.forEach(p=>{if(p.division===division)s.add(p.name);});return s;},[cards,profiles,projects,division]);
   const isBorrowed=(c)=>!!division&&!isOurs(c)&&(profDiv(c.worker_name)===division||(extraDivs.includes(cardDiv(c))&&ourCrew.has(c.worker_name)));
   const inDivision=(c)=>!division||isOurs(c)||isBorrowed(c);
+  const filtered=cards.filter(c=>c.date&&c.date>=fromDate&&c.date<=toDate&&inDivision(c)&&(!approvedOnly||(c.status||'pending')==='approved')
+    &&(selectedJobs.length===0||selectedJobs.includes(c.project_id)||selectedJobs.includes(c.mfg_job_id)));
   async function flagCard(c){
     const note=window.prompt(`Flag ${c.worker_name}'s ${c.date} card for the ${cardDiv(c)||"other"} PM. What's wrong?`,"");
     if(note===null)return;
@@ -10702,8 +10704,6 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
     setTimeout(()=>setPrinting(false),1000);
   }
 
-  const filtered=cards.filter(c=>c.date&&c.date>=fromDate&&c.date<=toDate&&inDivision(c)&&(!approvedOnly||(c.status||'pending')==='approved')
-    &&(selectedJobs.length===0||selectedJobs.includes(c.project_id)||selectedJobs.includes(c.mfg_job_id)));
   // Approval helpers (used on the worker cards)
   const approveIds=async(ids,status)=>{
     if(!ids.length)return;
