@@ -2855,6 +2855,7 @@ const REQUIRED_MIGRATIONS=[
   {table:"estimates",col:"job_links",file:"estimate_job_links_migration.sql",why:"attaching one estimate to several job numbers"},
   {table:"time_cards",col:"rig_day",file:"rig_pay_migration.sql",why:"rig pay days on time cards"},
   {table:"time_card_allowances",col:"id",file:"allowances_migration.sql",why:"monthly truck / cell phone allowance boxes on time cards"},
+  {table:"estimates",col:"is_primary",file:"primary_estimate_migration.sql",why:"★ primary estimate on a bid"},
   {table:"hot_work_permits",col:"id",file:"hot_work_permit_migration.sql",why:"Hot Work Permit tab (Structural & Manufacturing)"},
   {table:"mfg_inventory",col:"id",file:"shop_inventory_migration.sql",why:"shop-wide Manufacturing inventory"},
   {table:"projects",col:"rate_sheet",file:"rate_sheet_migration.sql",why:"per-job rate sheet (Pipeline South)"},
@@ -12135,6 +12136,19 @@ function BidDetail({bidId,user,onBack,onChanged,backLabel}){
   useEffect(()=>{load(bidId);},[bidId]);
   function switchTo(id){if(window.__bidDirty&&!window.confirm("You have unsaved changes on this tab. Leave without saving?"))return;window.__bidDirty=false;const f=family.find(x=>x.id===id);if(f){setBid(f);setActiveId(id);}}
   async function renameEst(){const n=(window.prompt("Name for this estimate:",bid.estimate_label||"Estimate 1")||"").trim();if(!n)return;patch({estimate_label:n});}
+  // ★ Primary: the estimate that "Make it a Job" attaches and the job's Estimate tab shows.
+  const primaryEst=family.find(f=>f.is_primary)||null;
+  async function setPrimary(){
+    try{
+      await Promise.all(family.filter(f=>f.is_primary&&f.id!==bid.id).map(f=>API.estimates.update(f.id,{is_primary:false})));
+      // If a sibling is already the one attached to the job, carry that link over so the job's Estimate tab shows the new primary.
+      const linked=family.find(f=>f.id!==bid.id&&(f.job_project_id||f.job_mfg_id||estimateJobLinks(f).length));
+      const carry=(!bid.job_project_id&&!bid.job_mfg_id&&!estimateJobLinks(bid).length&&linked)
+        ?{job_project_id:linked.job_project_id||null,job_mfg_id:linked.job_mfg_id||null,job_number:linked.job_number||null,job_division:linked.job_division||null,...(linked.job_links?{job_links:linked.job_links}:{}),converted_by:linked.converted_by||null,converted_at:linked.converted_at||null}:{};
+      await API.estimates.update(bid.id,{is_primary:true,...carry});
+      setFamily(fs=>fs.map(f=>({...f,is_primary:f.id===bid.id,...(f.id===bid.id?carry:{})})));setBid(b=>({...b,is_primary:true,...carry}));
+    }catch(e){setErr(/is_primary/.test(String(e.message))?"Run primary_estimate_migration.sql first.":e.message);}
+  }
   async function removeEst(){if(!bid.parent_id)return;if(!window.confirm(`Delete "${bid.estimate_label}" and everything in it? This cannot be undone.`))return;
     try{await API.estimates.remove(bid.id);await load(bid.parent_id);onChanged&&onChanged();}catch(e){setErr(e.message);}}
 
@@ -12172,9 +12186,9 @@ function BidDetail({bidId,user,onBack,onChanged,backLabel}){
           {estimateJobLinks(bid).map(l=><span key={l.id} style={{...pill(T.green),padding:"7px 12px",fontSize:11.5}}>✓ {l.kind==="mfg"?"🏭 ":"Job "}{l.label||""}{l.division?` · ${l.division}`:""}</span>)}
           <button onClick={()=>setAttachJob(true)} title="Link this estimate to one or more jobs"
             style={{...ghostBtn,padding:"8px 12px",fontSize:11.5,flexShrink:0}}>🔗 {converted?"Jobs":"Attach to job"}</button>
-          {canConvert&&!converted&&<button onClick={()=>setConvert(true)}
+          {canConvert&&!converted&&<button onClick={()=>setConvert(true)} title={primaryEst&&primaryEst.id!==bid.id?`Builds the job from the ★ primary estimate: ${primaryEst.estimate_label||"Estimate 1"}`:undefined}
             style={{...primBtn,padding:"8px 14px",borderRadius:8,fontSize:11.5,background:T.green,color:"#000",flexShrink:0}}>
-            🚀 Make it a Job
+            🚀 Make it a Job{primaryEst&&primaryEst.id!==bid.id?" ★":""}
           </button>}
           <select value={bid.status||"estimating"} onChange={async e=>{
               // moving to Ready For Review asks who should be told
@@ -12198,10 +12212,13 @@ function BidDetail({bidId,user,onBack,onChanged,backLabel}){
           <span style={{fontSize:10.5,color:T.muted,textTransform:"uppercase",letterSpacing:"0.8px",fontWeight:700,marginRight:4}}>Estimates</span>
           {family.map((f,i)=>{const on=f.id===bid.id;const money=(n)=>"$"+Number(n||0).toLocaleString("en-US",{maximumFractionDigits:0});return(
             <button key={f.id} onClick={()=>switchTo(f.id)} style={{...ghostBtn,padding:"6px 12px",fontSize:12,borderColor:on?T.orange:T.border,color:on?T.orange:T.sub,background:on?T.orangeLow:"transparent"}}>
-              <b>{f.estimate_label||(f.parent_id?`Estimate ${i+1}`:"Estimate 1")}</b> <span style={{opacity:.75}}>· {money(f.total_sales)}</span>{f.status&&f.status!=="estimating"?<span style={{opacity:.6}}> · {stageOf(f.status).label}</span>:null}
+              {f.is_primary&&<span title="Primary — this is the estimate the job uses" style={{color:T.yellow,marginRight:4}}>★</span>}<b>{f.estimate_label||(f.parent_id?`Estimate ${i+1}`:"Estimate 1")}</b> <span style={{opacity:.75}}>· {money(f.total_sales)}</span>{f.status&&f.status!=="estimating"?<span style={{opacity:.6}}> · {stageOf(f.status).label}</span>:null}
             </button>);})}
           <button onClick={()=>setAddEst(true)} style={{...ghostBtn,padding:"6px 12px",fontSize:12,color:T.orange,borderColor:T.orange+"60"}}>+ Add estimate</button>
           <span style={{marginLeft:"auto",display:"flex",gap:6}}>
+            {family.length>1&&(bid.is_primary
+              ?<span style={{...pill(T.yellow),fontSize:10.5,padding:"5px 9px"}} title="Make it a Job and the job's Estimate tab use this one">★ Primary</span>
+              :<button onClick={setPrimary} title="Make this the estimate the job is built from" style={{...ghostBtn,padding:"5px 9px",fontSize:11,color:T.yellow,borderColor:T.yellow+"60"}}>☆ Make primary</button>)}
             <button onClick={renameEst} title="Rename this estimate" style={{...ghostBtn,padding:"5px 9px",fontSize:11}}>✏️ Rename</button>
             {bid.parent_id&&<button onClick={removeEst} title="Delete this estimate" style={{...ghostBtn,padding:"5px 9px",fontSize:11,color:T.red,borderColor:T.red+"50"}}>🗑</button>}
           </span>
@@ -12233,7 +12250,7 @@ function BidDetail({bidId,user,onBack,onChanged,backLabel}){
         onSent={()=>{setAskReview(false);load(bid.id);onChanged&&onChanged();}}
         onErr={setErr}/>}
 
-      {convert&&<ConvertBidModal bid={bid} user={user}
+      {convert&&<ConvertBidModal bid={primaryEst||bid} user={user}
         onClose={()=>setConvert(false)}
         onDone={()=>{setConvert(false);load(bid.id);onChanged&&onChanged();}}
         onErr={setErr}/>}
@@ -21734,8 +21751,10 @@ function JobEstimateTab({project,user,reports,onErr}){
     setLoading(true);
     try{
       let rows;
-      try{rows=await sb(`/estimates?or=(job_project_id.eq.${project.id},job_links.cs.${encodeURIComponent(JSON.stringify([{id:project.id}]))})&rfi_id=is.null&select=*&order=converted_at.desc.nullslast&limit=1`,{silent:true});}
-      catch{rows=await sb(`/estimates?job_project_id=eq.${project.id}&rfi_id=is.null&select=*&order=converted_at.desc.nullslast&limit=1`);}
+      try{rows=await sb(`/estimates?or=(job_project_id.eq.${project.id},job_links.cs.${encodeURIComponent(JSON.stringify([{id:project.id}]))})&rfi_id=is.null&select=*&order=is_primary.desc.nullslast,converted_at.desc.nullslast&limit=1`,{silent:true});}
+      catch{try{rows=await sb(`/estimates?or=(job_project_id.eq.${project.id},job_links.cs.${encodeURIComponent(JSON.stringify([{id:project.id}]))})&rfi_id=is.null&select=*&order=converted_at.desc.nullslast&limit=1`,{silent:true});}catch{rows=null;}}
+      if(!rows)try{rows=await sb(`/estimates?job_project_id=eq.${project.id}&rfi_id=is.null&select=*&order=converted_at.desc.nullslast&limit=1`);}
+      catch{rows=[];}
       const e=(rows||[])[0]||null;setEst(e);
       setLines(e?(await API.estimateLines.forEstimate(e.id).catch(()=>[]))||[]:[]);
     }catch(e){onErr&&onErr(e.message);}
