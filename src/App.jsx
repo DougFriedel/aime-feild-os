@@ -1391,6 +1391,31 @@ function MyHoursScreen({user,onBack}){
   const [err,setErr]=useState("");
   const [tab,setTab]=useState("hours");
   const [now,setNow]=useState(Date.now());
+  // Time off request (PTO / Vacation) — goes in pending until a PM approves it.
+  const [showReq,setShowReq]=useState(false);
+  const [req,setReq]=useState({type:"pto",from:"",to:"",hours:"8",note:""});
+  const reqDays=weekdaysBetween(req.from,req.to||req.from);
+  const [myBal,setMyBal]=useState(null);
+  useEffect(()=>{loadTimeOffBalances(new Date().getFullYear(),[user.name]).then(r=>setMyBal(r.by[user.name]||null)).catch(()=>{});},[user.name,cards.length]);
+  async function submitRequest(){
+    const hrs=parseFloat(req.hours)||0;
+    if(!reqDays.length){setErr("Pick the dates (weekends are skipped).");return;}
+    if(hrs<=0){setErr("Hours per day must be more than 0.");return;}
+    setBusy(true);setErr("");
+    try{
+      const division=crew?.division||user.division||null;
+      await createTimeOffCards({names:[user.name],type:req.type,days:reqDays,hours:hrs,status:"pending",user,note:req.note.trim(),division,classOf:()=>crew?.classification||user.classification||null});
+      const span=reqDays.length===1?reqDays[0]:`${reqDays[0]} – ${reqDays[reqDays.length-1]}`;
+      try{await notify("timeoff",`${TIME_OFF[req.type].label} request — ${user.name}`,`${user.name} requested ${TIME_OFF[req.type].label} for ${span} (${reqDays.length} day${reqDays.length===1?"":"s"} × ${hrs} hrs)${req.note.trim()?": "+req.note.trim():""}. Approve or deny on the Time Cards tab.`,{to:await pmsForDivision(division),except:user.name});}catch{}
+      setShowReq(false);setReq({type:"pto",from:"",to:"",hours:"8",note:""});
+      if(reqDays[0]>=from&&reqDays[0]<=to)await load();else alert("Request sent to your PM. It will show on that week once it's approved.");
+    }catch(e){setErr(e.message);}
+    setBusy(false);
+  }
+  async function cancelRequest(cardId){
+    if(!window.confirm("Cancel this time off request?"))return;
+    setBusy(true);try{await API.timeCards.remove(cardId);await load();}catch(e){setErr(e.message);}setBusy(false);
+  }
 
   const unlimited=user.role==="admin"||user.role==="pm";
   const thisMonday=mondayOf(new Date());
@@ -1457,8 +1482,8 @@ function MyHoursScreen({user,onBack}){
   /* ── Combine field and shop into one weekly picture ── */
   const entries=[
     ...cards.map(c=>({
-      id:"f"+c.id,kind:"field",date:c.date,
-      job:c.projects?.name||"—",
+      id:"f"+c.id,kind:isTimeOff(c)?"timeoff":c.source==="holiday"?"holiday":"field",cardId:c.id,src:c.source,date:c.date,
+      job:isTimeOff(c)?TIME_OFF[c.source].label:c.source==="holiday"?String(c.notes||"").replace(/^Holiday\s*[—-]\s*/,"").split(" · ")[0]||"Holiday":(c.projects?.name||"—"),
       reg:parseFloat(c.reg_hours)||0,ot:parseFloat(c.ot_hours)||0,travel:parseFloat(c.travel_hours)||0,
       total:c.total_hours!=null&&c.total_hours!==""?parseFloat(c.total_hours)
             :(parseFloat(c.reg_hours)||0)+(parseFloat(c.ot_hours)||0)+(parseFloat(c.travel_hours)||0),
@@ -1592,6 +1617,31 @@ function MyHoursScreen({user,onBack}){
             You can look back {WEEKS_BACK_CREW} weeks. For anything older, ask your PM.
           </div>}
 
+          {myBal&&(myBal.pto_hours!=null||myBal.vacation_hours!=null||myBal.ptoUsed||myBal.vacationUsed)&&<div style={{...cardS,marginBottom:12,borderLeft:`3px solid ${T.teal}`,display:"flex",gap:16,flexWrap:"wrap",fontSize:12.5,alignItems:"center"}}>
+            <span style={{fontSize:10,letterSpacing:"1px",textTransform:"uppercase",color:T.muted,fontWeight:800}}>{new Date().getFullYear()} time off</span>
+            <BalanceLine b={myBal} type="pto" compact/><BalanceLine b={myBal} type="vacation" compact/>
+          </div>}
+          {!showReq&&<button onClick={()=>setShowReq(true)} style={{...ghostBtn,width:"100%",textAlign:"center",fontSize:12.5,color:T.teal,borderColor:T.teal+"60",marginBottom:12}}>🌴 Request Time Off (PTO / Vacation)</button>}
+          {showReq&&<div style={{...cardS,marginBottom:12,borderLeft:`3px solid ${T.teal}`}}>
+            <div style={{fontSize:13,fontWeight:800,color:T.teal,marginBottom:10}}>🌴 Request Time Off</div>
+            <div style={{display:"flex",gap:8,marginBottom:10}}>
+              {Object.entries(TIME_OFF).map(([k,m])=><button key={k} onClick={()=>setReq(r=>({...r,type:k}))} style={{flex:1,padding:"10px",borderRadius:12,border:`2px solid ${req.type===k?T.teal:T.border}`,background:req.type===k?T.teal+"18":T.surface,color:req.type===k?T.teal:T.sub,fontFamily:"inherit",fontWeight:800,fontSize:13,cursor:"pointer"}}>{m.icon} {m.label}</button>)}
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 80px",gap:8,marginBottom:6}}>
+              <div><label style={lbl}>From *</label><input type="date" value={req.from} onChange={e=>setReq(r=>({...r,from:e.target.value}))} style={inp}/></div>
+              <div><label style={lbl}>To</label><input type="date" value={req.to} min={req.from} onChange={e=>setReq(r=>({...r,to:e.target.value}))} style={inp}/></div>
+              <div><label style={lbl}>Hrs/day</label><input type="number" step="0.5" value={req.hours} onChange={e=>setReq(r=>({...r,hours:e.target.value}))} style={{...inp,textAlign:"center",fontWeight:800}}/></div>
+            </div>
+            <div style={{fontSize:11,color:T.muted,marginBottom:10}}>{reqDays.length?`${reqDays.length} day${reqDays.length===1?"":"s"} (weekends skipped) · ${(reqDays.length*(parseFloat(req.hours)||0)).toFixed(1)} hrs`:"Pick your dates."}
+              {(()=>{const left=balLeft(myBal,req.type);if(left==null||!reqDays.length)return null;const need=reqDays.length*(parseFloat(req.hours)||0);const after=left-(myBal?(req.type==="pto"?myBal.ptoPending:myBal.vacationPending):0)-need;return <span style={{color:after<0?T.red:T.teal,marginLeft:6}}>· {fmtH(left)}h {TIME_OFF[req.type].label} left{after<0?` — this request is ${fmtH(-after)}h over`:` → ${fmtH(after)}h after`}</span>;})()}</div>
+            <div style={{marginBottom:10}}><label style={lbl}>Note (optional)</label><input value={req.note} onChange={e=>setReq(r=>({...r,note:e.target.value}))} placeholder="e.g. doctor's appointment, family trip" style={inp}/></div>
+            <div style={{fontSize:11,color:T.muted,marginBottom:10}}>Your PM gets an alert and approves or denies it. Until then it shows on your card as "requested".</div>
+            <div style={{display:"flex",gap:8}}>
+              <button onClick={submitRequest} disabled={busy} style={{...primBtn,flex:2,borderRadius:10,background:T.teal,color:"#000"}}>{busy?"Sending…":"Send request"}</button>
+              <button onClick={()=>setShowReq(false)} style={{...ghostBtn,flex:1,textAlign:"center"}}>Cancel</button>
+            </div>
+          </div>}
+
           {loading&&<Spinner/>}
 
           {!loading&&<>
@@ -1660,12 +1710,14 @@ function MyHoursScreen({user,onBack}){
                   <div key={e.id} style={{marginTop:8,paddingTop:8,borderTop:`1px solid ${T.border}`}}>
                     <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:10}}>
                       <div style={{minWidth:0}}>
-                        <div style={{fontSize:12,fontWeight:600,color:T.sub}}>
-                          {e.kind==="shop"?"🏭 ":"🔧 "}{e.job}
+                        <div style={{fontSize:12,fontWeight:600,color:e.kind==="timeoff"?T.teal:e.kind==="holiday"?T.purple:T.sub}}>
+                          {e.kind==="shop"?"🏭 ":e.kind==="timeoff"?TIME_OFF[e.src].icon+" ":e.kind==="holiday"?"🎉 ":"🔧 "}{e.job}
+                          {e.kind==="timeoff"&&e.status==="pending"&&<span style={{fontSize:9,color:T.yellow,marginLeft:6,textTransform:"uppercase"}}>requested</span>}
                         </div>
                         <div style={{fontSize:10.5,color:T.muted,marginTop:1}}>
-                          {e.inAt?`${hhmm(e.inAt)} → ${hhmm(e.outAt)||"—"}`:"entered by hand"}
-                          {e.note?` · ${e.note}`:""}
+                          {e.kind==="timeoff"?(e.status==="pending"?"waiting on your PM":"approved time off"):e.kind==="holiday"?"holiday pay":e.inAt?`${hhmm(e.inAt)} → ${hhmm(e.outAt)||"—"}`:"entered by hand"}
+                          {e.kind!=="timeoff"&&e.kind!=="holiday"&&e.note?` · ${e.note}`:""}
+                          {e.kind==="timeoff"&&e.status==="pending"&&<button onClick={()=>cancelRequest(e.cardId)} disabled={busy} style={{marginLeft:8,background:"none",border:`1px solid ${T.red}40`,borderRadius:6,padding:"1px 7px",color:T.red,fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>cancel</button>}
                         </div>
                       </div>
                       <div style={{textAlign:"right",flexShrink:0}}>
@@ -2856,6 +2908,7 @@ const REQUIRED_MIGRATIONS=[
   {table:"time_cards",col:"rig_day",file:"rig_pay_migration.sql",why:"rig pay days on time cards"},
   {table:"time_card_allowances",col:"id",file:"allowances_migration.sql",why:"monthly truck / cell phone allowance boxes on time cards"},
   {table:"estimates",col:"is_primary",file:"primary_estimate_migration.sql",why:"★ primary estimate on a bid"},
+  {table:"time_off_balances",col:"id",file:"time_off_balances_migration.sql",why:"PTO / vacation allowances and running balances"},
   {table:"hot_work_permits",col:"id",file:"hot_work_permit_migration.sql",why:"Hot Work Permit tab (Structural & Manufacturing)"},
   {table:"mfg_inventory",col:"id",file:"shop_inventory_migration.sql",why:"shop-wide Manufacturing inventory"},
   {table:"projects",col:"rate_sheet",file:"rate_sheet_migration.sql",why:"per-job rate sheet (Pipeline South)"},
@@ -4304,6 +4357,50 @@ let TC_NO_SOURCE_COL=false,TC_NO_RIG_COL=false;
 const tcColErr=(e)=>/source_id/i.test(String(e&&e.message||""));
 const tcRigErr=(e)=>/rig_day/i.test(String(e&&e.message||""));
 function tcStrip(body){let b={...body};if(TC_NO_SOURCE_COL)delete b.source_id;if(TC_NO_RIG_COL)delete b.rig_day;return b;}
+/* ── Time off (PTO / Vacation) ──
+   A time-off day is a time card with no job: source "pto" or "vacation",
+   N regular hours. PMs add it approved; an employee's own request goes in
+   pending ("requested") until a PM approves or denies it on Time Cards. */
+const TIME_OFF={pto:{label:"PTO",icon:"🏖",print:"PTO"},vacation:{label:"Vacation",icon:"🌴",print:"VACATION"}};
+const isTimeOff=(c)=>!!c&&!!TIME_OFF[c.source];
+const timeOffLabel=(c)=>isTimeOff(c)?`${TIME_OFF[c.source].icon} ${TIME_OFF[c.source].label}`:"";
+const isPaidNotWorked=(c)=>!!c&&(c.source==="holiday"||isTimeOff(c));
+function weekdaysBetween(from,to){const out=[];if(!from)return out;let d=new Date(from+"T12:00:00");const end=new Date((to||from)+"T12:00:00");let n=0;while(d<=end&&n<62){const dow=d.getDay();if(dow!==0&&dow!==6)out.push(d.toISOString().slice(0,10));d.setDate(d.getDate()+1);n++;}return out;}
+/* Balances: a yearly allowance per employee (time_off_balances), used hours
+   counted live from approved PTO / Vacation cards in that year. */
+async function loadTimeOffBalances(year,names){
+  const nameQ=names&&names.length?`&worker_name=in.(${names.map(n=>'"'+String(n).replace(/"/g,'\\"')+'"').join(",")})`:"";
+  let allow=[];try{allow=await sb(`/time_off_balances?year=eq.${year}${nameQ}`,{silent:true})||[];}catch(e){if(/time_off_balances/.test(String(e.message)))return{missing:true,by:{}};throw e;}
+  const used=await sb(`/time_cards?source=in.(pto,vacation)&status=eq.approved&date=gte.${year}-01-01&date=lte.${year}-12-31&select=worker_name,source,total_hours,reg_hours${nameQ}`,{silent:true}).catch(()=>[]);
+  const pend=await sb(`/time_cards?source=in.(pto,vacation)&status=eq.pending&date=gte.${year}-01-01&date=lte.${year}-12-31&select=worker_name,source,total_hours,reg_hours${nameQ}`,{silent:true}).catch(()=>[]);
+  const by={};
+  const row=(n)=>by[n]=by[n]||{worker_name:n,year,pto_hours:null,vacation_hours:null,ptoUsed:0,vacationUsed:0,ptoPending:0,vacationPending:0,id:null,note:""};
+  allow.forEach(a=>{const r=row(a.worker_name);r.id=a.id;r.pto_hours=a.pto_hours;r.vacation_hours=a.vacation_hours;r.note=a.note||"";r.set_by=a.set_by;});
+  (used||[]).forEach(c=>{const r=row(c.worker_name);const h=parseFloat(c.total_hours)||parseFloat(c.reg_hours)||0;if(c.source==="pto")r.ptoUsed+=h;else r.vacationUsed+=h;});
+  (pend||[]).forEach(c=>{const r=row(c.worker_name);const h=parseFloat(c.total_hours)||parseFloat(c.reg_hours)||0;if(c.source==="pto")r.ptoPending+=h;else r.vacationPending+=h;});
+  return{missing:false,by};
+}
+const balLeft=(b,type)=>{if(!b)return null;const a=b[type+"_hours"];if(a==null||a==="")return null;return (parseFloat(a)||0)-(type==="pto"?b.ptoUsed:b.vacationUsed);};
+const fmtH=(n)=>Number(n||0).toFixed(1).replace(/\.0$/,"");
+function BalanceLine({b,type,compact}){
+  const m=TIME_OFF[type];const left=balLeft(b,type);const used=b?(type==="pto"?b.ptoUsed:b.vacationUsed):0;const pend=b?(type==="pto"?b.ptoPending:b.vacationPending):0;
+  if(left==null)return <span style={{color:T.muted}}>{m.icon} {m.label}: {used?`${fmtH(used)}h used`:"—"}{compact?"":" · no allowance set"}</span>;
+  const color=left<=0?T.red:left<=8?T.yellow:T.teal;
+  return <span>{m.icon} {m.label}: <strong style={{color}}>{fmtH(left)}h left</strong> <span style={{color:T.muted}}>of {fmtH(b[type+"_hours"])}{pend?` · ${fmtH(pend)}h requested`:""}</span></span>;
+}
+async function createTimeOffCards({names,type,days,hours,status,user,note,division,classOf}){
+  const made=[];
+  for(const n of names)for(const date of days){
+    const body={worker_name:n,date,project_id:null,mfg_job_id:null,division:division||null,
+      classification:classOf?classOf(n):null,
+      reg_hours:hours,ot_hours:0,travel_hours:0,total_hours:hours,
+      source:type,status,
+      ...(status==="approved"?{approved_by:user.name,approved_at:new Date().toISOString()}:{}),
+      notes:`${TIME_OFF[type].label} · ${status==="approved"?"added":"requested"} by ${user.name}${note?" · "+note:""}`};
+    const res=await tcCreate(body);const row=Array.isArray(res)?res[0]:res;made.push(row||body);
+  }
+  return made;
+}
 async function tcCreate(body){
   try{return await API.timeCards.create(tcStrip(body));}
   catch(e){if(tcColErr(e))TC_NO_SOURCE_COL=true;else if(tcRigErr(e))TC_NO_RIG_COL=true;else throw e;return API.timeCards.create(tcStrip(body));}
@@ -9979,8 +10076,10 @@ function printEmployeeTimecards(cards,from,to,selectedJobs,projects,preOpenedWin
       ||(c.source==="shop"?String(c.notes||"").match(/Shop labor — ([^\s·]+)/)?.[1]:null);
     const rig=c.rig_day?1:0,rigPay=0;
     byEmployee[name].entries.push({...c,reg,ot,travel,total,rig,rigPay,
-      projName:c.source==="holiday"?`HOLIDAY — ${String(c.notes||"").replace(/^Holiday\s*[—-]\s*/,"").split(" · ")[0]||""}`:(proj?.name||shopName||"General"),
-      projAfe:c.source==="holiday"?"Holiday":(proj?.afe||(shopName?"Shop":""))});
+      projName:c.source==="holiday"?`HOLIDAY — ${String(c.notes||"").replace(/^Holiday\s*[—-]\s*/,"").split(" · ")[0]||""}`:isTimeOff(c)?TIME_OFF[c.source].print:(proj?.name||shopName||"General"),
+      projAfe:c.source==="holiday"?"Holiday":isTimeOff(c)?TIME_OFF[c.source].print:(proj?.afe||(shopName?"Shop":""))});
+    if(isTimeOff(c)){byEmployee[name][c.source]=(byEmployee[name][c.source]||0)+total;byEmployee[name][c.source+"Days"]=(byEmployee[name][c.source+"Days"]||0)+1;}
+    if(c.source==="holiday"){byEmployee[name].holiday=(byEmployee[name].holiday||0)+total;byEmployee[name].holidayDays=(byEmployee[name].holidayDays||0)+1;}
     byEmployee[name].reg+=reg;byEmployee[name].ot+=ot;byEmployee[name].travel+=travel;byEmployee[name].total+=total;
     byEmployee[name].rig=(byEmployee[name].rig||0)+rig;byEmployee[name].rigPay=(byEmployee[name].rigPay||0)+rigPay;
   });
@@ -10034,7 +10133,7 @@ ${employees.length===0
     <thead><tr><th>Date</th><th>Project</th><th>AFE/PO</th><th style="text-align:center">REG</th><th style="text-align:center">OT</th><th style="text-align:center">TRAVEL</th>${emp.rig>0?'<th style="text-align:center">RIG</th>':''}<th style="text-align:center">TOTAL</th><th>Notes</th></tr></thead>
     <tbody>
       ${emp.entries.sort((a,b)=>(a.date||"").localeCompare(b.date||"")).map(e=>`
-      <tr><td>${fmtD(e.date)}</td><td>${e.projName}</td><td style="text-align:center">${e.projAfe||"—"}</td>
+      <tr><td>${fmtD(e.date)}</td><td${isTimeOff(e)?' style="color:#0f766e;font-weight:700"':e.source==="holiday"?' style="color:#6d28d9;font-weight:700"':""}>${e.projName}</td><td style="text-align:center">${e.projAfe||"—"}</td>
       <td style="text-align:center;color:#166534;font-weight:600">${fmtN(e.reg)}</td>
       <td style="text-align:center;color:#b45309;font-weight:600">${fmtN(e.ot)}</td>
       <td style="text-align:center;color:#1e40af;font-weight:600">${fmtN(e.travel)}</td>
@@ -10051,6 +10150,10 @@ ${employees.length===0
     <div class="sum-box ot"><div class="sum-label">Overtime</div><div class="sum-val">${fmtN(emp.ot)}h</div></div>
     <div class="sum-box travel"><div class="sum-label">Travel</div><div class="sum-val">${fmtN(emp.travel)}h</div></div>
     ${emp.rig>0?`<div class="sum-box" style="background:#ffedd5;border:1px solid #fdba74"><div class="sum-label">Rig Pay Days</div><div class="sum-val">${emp.rig}</div><div style="font-size:7.5pt;color:#9a3412">apply this employee's rig rate</div></div>`:""}
+    ${emp.pto?`<div class="sum-box" style="background:#ccfbf1;border:1px solid #5eead4"><div class="sum-label">PTO</div><div class="sum-val">${fmtN(emp.pto)}h</div><div style="font-size:7.5pt;color:#0f766e">${emp.ptoDays} day${emp.ptoDays===1?"":"s"}</div></div>`:""}
+    ${emp.vacation?`<div class="sum-box" style="background:#ccfbf1;border:1px solid #5eead4"><div class="sum-label">Vacation</div><div class="sum-val">${fmtN(emp.vacation)}h</div><div style="font-size:7.5pt;color:#0f766e">${emp.vacationDays} day${emp.vacationDays===1?"":"s"}</div></div>`:""}
+    ${emp.holiday?`<div class="sum-box" style="background:#ede9fe;border:1px solid #c4b5fd"><div class="sum-label">Holiday</div><div class="sum-val">${fmtN(emp.holiday)}h</div><div style="font-size:7.5pt;color:#6d28d9">${emp.holidayDays} day${emp.holidayDays===1?"":"s"}</div></div>`:""}
+    ${(emp.pto||emp.vacation||emp.holiday)?`<div class="sum-box" style="background:#f3f4f6"><div class="sum-label">Worked</div><div class="sum-val">${fmtN(emp.total-(emp.pto||0)-(emp.vacation||0)-(emp.holiday||0))}h</div></div>`:""}
     ${(emp.allow||[]).filter(a=>a.truck).map(a=>`<div class="sum-box" style="background:#dcfce7;border:1px solid #86efac"><div class="sum-label">Truck Allowance</div><div class="sum-val">✓</div><div style="font-size:7.5pt;color:#166534">${a.label}</div></div>`).join("")}
     ${(emp.allow||[]).filter(a=>a.cell).map(a=>`<div class="sum-box" style="background:#dbeafe;border:1px solid #93c5fd"><div class="sum-label">Cell Allowance</div><div class="sum-val">✓</div><div style="font-size:7.5pt;color:#1e40af">${a.label}</div></div>`).join("")}
     <div class="sum-box total"><div class="sum-label">TOTAL HOURS</div><div class="sum-val">${fmtN(emp.total)}</div></div>
@@ -10201,8 +10304,8 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
   // the home PM sees the whole week, but approved over there.
   // A holiday card has no job, so it belongs with the worker: show it wherever
   // that worker's week is shown (an admin's card may carry another division).
-  const isOurs=(c)=>!division||cardDiv(c)===division||(c.source==="holiday"&&(ourCrewNames.has(c.worker_name)||c.worker_name===user?.name));
-  const ourCrewNames=useMemo(()=>{const s=new Set();cards.forEach(c=>{if(cardDiv(c)===division&&c.source!=="holiday")s.add(c.worker_name);});profiles.forEach(p=>{if(p.division===division)s.add(p.name);});return s;},[cards,profiles,projects,division]);
+  const isOurs=(c)=>!division||cardDiv(c)===division||(isPaidNotWorked(c)&&(ourCrewNames.has(c.worker_name)||c.worker_name===user?.name));
+  const ourCrewNames=useMemo(()=>{const s=new Set();cards.forEach(c=>{if(cardDiv(c)===division&&!isPaidNotWorked(c))s.add(c.worker_name);});profiles.forEach(p=>{if(p.division===division)s.add(p.name);});return s;},[cards,profiles,projects,division]);
   // Our crew = profile in this division, or anyone with a card on one of our jobs in range.
   const ourCrew=useMemo(()=>{const s=new Set();cards.forEach(c=>{if(cardDiv(c)===division)s.add(c.worker_name);});profiles.forEach(p=>{if(p.division===division)s.add(p.name);});return s;},[cards,profiles,projects,division]);
   const isBorrowed=(c)=>!!division&&!isOurs(c)&&(profDiv(c.worker_name)===division||(extraDivs.includes(cardDiv(c))&&ourCrew.has(c.worker_name)));
@@ -10251,9 +10354,11 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
 
   /* One lookup for both kinds of card. */
   const isHoliday=(c)=>c.source==="holiday";
+  const timeOffNote=(c)=>String(c.notes||"").split(" · ").slice(2).join(" · ");
   const holidayName=(c)=>String(c.notes||"").replace(/^Holiday\s*[—-]\s*/,"").split(" · ")[0]||"Holiday";
   const jobOf=(c)=>{
     if(isHoliday(c))return `🎉 ${holidayName(c)}`;
+    if(isTimeOff(c))return timeOffLabel(c);
     if(c.project_id)return (projects.find(p=>p.id===c.project_id)||{}).name||null;
     if(c.mfg_job_id)return (mfgJobs.find(j=>j.id===c.mfg_job_id)||{}).job_number||"Shop";
     // Backfilled cards predate mfg_job_id being set; the note carries the job.
@@ -10311,6 +10416,63 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
     (hol.extra||[]).forEach(n=>s.add(n));
     return [...s].filter(Boolean).sort();
   },[cards,profiles,division,extraDivs,user?.name,hol.extra]);
+  // ── Time off (PTO / Vacation): PM adds approved; employee requests show here pending ──
+  const [showTo,setShowTo]=useState(false);
+  const [to,setTo]=useState({type:"pto",from:today(),to:"",hours:"8",picked:{},note:""});
+  const toDays=useMemo(()=>weekdaysBetween(to.from,to.to||to.from),[to.from,to.to]);
+  async function saveTimeOff(){
+    const names=Object.keys(to.picked).filter(n=>to.picked[n]);const hrs=parseFloat(to.hours)||0;
+    if(!toDays.length){setErr("Pick the dates (weekends are skipped).");return;}
+    if(!names.length){setErr("Pick at least one employee.");return;}
+    if(hrs<=0){setErr("Hours per day must be more than 0.");return;}
+    const label=TIME_OFF[to.type].label;
+    if(!window.confirm(`Add ${label} for ${names.length} employee${names.length===1?"":"s"}: ${toDays.length} day${toDays.length===1?"":"s"} × ${hrs} hrs?`))return;
+    setSaving(true);
+    try{
+      const made=await createTimeOffCards({names,type:to.type,days:toDays,hours:hrs,status:"approved",user,note:to.note.trim(),division:division||null,classOf:(n)=>(profiles.find(p=>p.name===n)||{}).classification||null});
+      setCards(cs=>[...made,...cs]);setShowTo(false);setTo({type:"pto",from:today(),to:"",hours:"8",picked:{},note:""});
+    }catch(e){setErr(e.message);}
+    setSaving(false);
+  }
+  // Yearly PTO / Vacation balances for the people on screen.
+  const balYear=parseInt((toDate||today()).slice(0,4))||new Date().getFullYear();
+  const [bal,setBal]=useState({missing:false,by:{}});
+  const [balEdit,setBalEdit]=useState(null);   // {worker,pto,vacation}
+  async function loadBalances(){try{setBal(await loadTimeOffBalances(balYear,null));}catch(e){}}
+  useEffect(()=>{loadBalances();},[balYear,cards.length]);
+  async function saveBalance(){
+    const cur=bal.by[balEdit.worker];const body={worker_name:balEdit.worker,year:balYear,pto_hours:balEdit.pto===""?null:parseFloat(balEdit.pto)||0,vacation_hours:balEdit.vacation===""?null:parseFloat(balEdit.vacation)||0,set_by:user.name,set_at:new Date().toISOString()};
+    setSaving(true);
+    try{
+      if(cur&&cur.id)await sb(`/time_off_balances?id=eq.${cur.id}`,{method:"PATCH",body});
+      else await sb(`/time_off_balances`,{method:"POST",body});
+      setBalEdit(null);await loadBalances();
+    }catch(e){setErr(/time_off_balances/.test(String(e.message))?"Run time_off_balances_migration.sql first.":e.message);}
+    setSaving(false);
+  }
+  // Pending employee requests, grouped by worker + type + note so one tap handles the whole stretch.
+  const timeOffRequests=useMemo(()=>{
+    const g={};filtered.filter(c=>isTimeOff(c)&&(c.status||"pending")==="pending").forEach(c=>{const k=`${c.worker_name}|${c.source}|${timeOffNote(c)}`;(g[k]=g[k]||{key:k,worker:c.worker_name,type:c.source,note:timeOffNote(c),cards:[]}).cards.push(c);});
+    return Object.values(g).map(r=>({...r,cards:r.cards.sort((a,b)=>(a.date||"").localeCompare(b.date||"")),hours:r.cards.reduce((s,c)=>s+(parseFloat(c.total_hours)||0),0)}));
+  },[filtered]);
+  async function decideTimeOff(req,approve){
+    let reason="";
+    if(!approve){reason=window.prompt(`Deny ${req.worker}'s ${TIME_OFF[req.type].label} request? Tell them why:`,"");if(reason===null)return;}
+    setSaving(true);
+    try{
+      if(approve){
+        const at=new Date().toISOString();
+        for(const c of req.cards)await API.timeCards.update(c.id,{status:"approved",approved_by:user.name,approved_at:at});
+        setCards(cs=>cs.map(c=>req.cards.some(x=>x.id===c.id)?{...c,status:"approved",approved_by:user.name}:c));
+      }else{
+        for(const c of req.cards)await API.timeCards.remove(c.id);
+        setCards(cs=>cs.filter(c=>!req.cards.some(x=>x.id===c.id)));
+      }
+      const span=req.cards.length===1?req.cards[0].date:`${req.cards[0].date} – ${req.cards[req.cards.length-1].date}`;
+      await notify("timeoff",`${TIME_OFF[req.type].label} ${approve?"approved":"denied"} — ${span}`,`${user.name} ${approve?"approved":"denied"} your ${TIME_OFF[req.type].label} request for ${span}${reason?": "+reason:""}.`,{to:req.worker});
+    }catch(e){setErr(e.message);}
+    setSaving(false);
+  }
   function addHolName(){
     const n=(hol.addName||"").trim();if(!n)return;
     setHol(h=>({...h,extra:[...new Set([...(h.extra||[]),n])],picked:{...h.picked,[n]:true},addName:""}));
@@ -10551,7 +10713,9 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
   const byWorker={};
   filtered.forEach(c=>{
     const n=c.worker_name||'?';
-    if(!byWorker[n])byWorker[n]={name:n,total:0,ot:0,reg:0,travel:0,rig:0,rigPay:0};
+    if(!byWorker[n])byWorker[n]={name:n,total:0,ot:0,reg:0,travel:0,rig:0,rigPay:0,pto:0,vacation:0,holiday:0};
+    if(isTimeOff(c))byWorker[n][c.source]+=parseFloat(c.total_hours)||((parseFloat(c.reg_hours)||0)+(parseFloat(c.ot_hours)||0)+(parseFloat(c.travel_hours)||0));
+    if(c.source==="holiday")byWorker[n].holiday+=parseFloat(c.total_hours)||(parseFloat(c.reg_hours)||0);
     const reg=parseFloat(c.reg_hours)||0;const ot=parseFloat(c.ot_hours)||0;const trav=parseFloat(c.travel_hours)||0;
     const tot=c.total_hours?parseFloat(c.total_hours):reg+ot+trav;
     byWorker[n].total+=tot;byWorker[n].ot+=ot;byWorker[n].reg+=reg;byWorker[n].travel+=trav;
@@ -10712,6 +10876,9 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
               <div style={{display:'flex',gap:12,fontSize:11,color:T.muted,flexWrap:'wrap'}}>
                 <span>Reg: <strong style={{color:T.sub}}>{fmt(w.reg)}h</strong></span>
                 {w.rig>0&&<span style={{marginLeft:10}}>🚚 Rig pay: <strong style={{color:T.orange}}>{w.rig} day{w.rig===1?'':'s'}</strong></span>}
+                {w.pto>0&&<span>🏖 PTO: <strong style={{color:T.teal}}>{fmt(w.pto)}h</strong></span>}
+                {w.vacation>0&&<span>🌴 Vacation: <strong style={{color:T.teal}}>{fmt(w.vacation)}h</strong></span>}
+                {w.holiday>0&&<span>🎉 Holiday: <strong style={{color:T.purple}}>{fmt(w.holiday)}h</strong></span>}
                 {monthsInRange.some(m=>allowOf(w.name,m)?.truck)&&<span style={{marginLeft:10}}>🛻 <strong style={{color:T.green}}>Truck allowance</strong></span>}
                 {monthsInRange.some(m=>allowOf(w.name,m)?.cell)&&<span style={{marginLeft:10}}>📱 <strong style={{color:T.blue}}>Cell allowance</strong></span>}
                 {w.ot>0&&<span>OT: <strong style={{color:T.yellow}}>{fmt(w.ot)}h</strong></span>}
@@ -10723,6 +10890,17 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
                 </>);})()}
             </div>
             {open&&<div style={{marginTop:10,paddingTop:10,borderTop:`1px solid ${T.border}`}}>
+              {(()=>{const b=bal.by[w.name];const ed=balEdit&&balEdit.worker===w.name;return(
+                <div style={{display:'flex',alignItems:'center',gap:16,background:T.bg,border:`1px solid ${T.border}`,borderRadius:10,padding:'8px 12px',marginBottom:8,fontSize:12.5,flexWrap:'wrap'}}>
+                  <span style={{fontSize:10,letterSpacing:'1px',textTransform:'uppercase',color:T.muted,fontWeight:800}}>{balYear} time off</span>
+                  {!ed&&<><BalanceLine b={b} type="pto"/><BalanceLine b={b} type="vacation"/>
+                    {canEdit&&<button onClick={()=>setBalEdit({worker:w.name,pto:b&&b.pto_hours!=null?String(b.pto_hours):"",vacation:b&&b.vacation_hours!=null?String(b.vacation_hours):""})} style={{...ghostBtn,padding:'3px 9px',fontSize:11,marginLeft:'auto'}}>{b&&(b.pto_hours!=null||b.vacation_hours!=null)?'✏️ Allowance':'+ Set allowance'}</button>}</>}
+                  {ed&&<>
+                    <label style={{display:'flex',alignItems:'center',gap:6}}>🏖 PTO hrs/yr <input type="number" step="0.5" value={balEdit.pto} onChange={e=>setBalEdit(x=>({...x,pto:e.target.value}))} placeholder="—" style={{...inp,width:70,padding:'5px 6px',textAlign:'center'}}/></label>
+                    <label style={{display:'flex',alignItems:'center',gap:6}}>🌴 Vacation hrs/yr <input type="number" step="0.5" value={balEdit.vacation} onChange={e=>setBalEdit(x=>({...x,vacation:e.target.value}))} placeholder="—" style={{...inp,width:70,padding:'5px 6px',textAlign:'center'}}/></label>
+                    <span style={{marginLeft:'auto',display:'flex',gap:6}}><button onClick={saveBalance} disabled={saving} style={{...primBtn,width:'auto',padding:'5px 12px',borderRadius:8,fontSize:11.5,background:T.teal,color:'#000'}}>Save</button><button onClick={()=>setBalEdit(null)} style={{...ghostBtn,padding:'5px 10px',fontSize:11.5}}>Cancel</button></span>
+                  </>}
+                </div>);})()}
               {monthsInRange.map(ym=>{const a=allowOf(w.name,ym)||{};const busy=allowBusy===w.name+ym;const who=(f)=>a[f+"_by"]?`${f==="truck"?"Truck":"Cell"} ticked by ${a[f+"_by"]}${a[f+"_at"]?" · "+new Date(a[f+"_at"]).toLocaleDateString():""}`:null;const notes=[who("truck"),who("cell")].filter(Boolean).join(" · ");return(
                 <div key={ym} style={{display:'flex',alignItems:'center',gap:18,background:T.bg,border:`1px solid ${T.border}`,borderRadius:10,padding:'8px 12px',marginBottom:8,fontSize:12.5,flexWrap:'wrap'}}>
                   <span style={{fontSize:10,letterSpacing:'1px',textTransform:'uppercase',color:T.muted,fontWeight:800}}>{monthLabel(ym).split(" ")[0]} allowances</span>
@@ -10767,6 +10945,8 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
                       :<div style={{fontSize:12,color:T.text,fontWeight:700}}>{dow} <span style={{color:T.muted,fontWeight:500}}>{dateV.slice(5).replace('-','/')}</span></div>}
                     {isHoliday(c)
                       ?<div style={{fontSize:11.5,fontWeight:800,color:T.purple,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}} title="Holiday pay">🎉 {holidayName(c)}</div>
+                      :isTimeOff(c)
+                      ?<div style={{fontSize:11.5,fontWeight:800,color:T.teal,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}} title={timeOffNote(c)||TIME_OFF[c.source].label}>{timeOffLabel(c)}{(c.status||'pending')==='pending'&&<span style={{fontSize:9,color:T.yellow,marginLeft:6}}>requested</span>}</div>
                       :canEdit
                       ?<select value={jobKey} onChange={e=>setCell(c,'job',e.target.value)} style={{...inp,padding:'6px 6px',fontSize:11.5,...(changed?{borderColor:T.blue,background:T.blueLow}:{})}}>
                         <option value="">— no job —</option>
@@ -10829,8 +11009,54 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
         })}
 
         {/* Add a card by hand (missed day, no report filed) */}
+        {canEdit&&timeOffRequests.length>0&&<div style={{...cardS,margin:'14px 0 8px',borderLeft:`3px solid ${T.yellow}`}}>
+          <div style={{fontSize:12,fontWeight:800,color:T.yellow,marginBottom:8}}>🌴 Time off requests ({timeOffRequests.length})</div>
+          {timeOffRequests.map(r=>(<div key={r.key} style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:10,padding:'8px 0',borderTop:`1px solid ${T.border}`,flexWrap:'wrap'}}>
+            <div style={{fontSize:12.5}}><b style={{color:T.text}}>{r.worker}</b> · <span style={{color:T.teal,fontWeight:700}}>{TIME_OFF[r.type].icon} {TIME_OFF[r.type].label}</span> · {r.cards.length===1?r.cards[0].date:`${r.cards[0].date} – ${r.cards[r.cards.length-1].date}`} · {r.cards.length} day{r.cards.length===1?'':'s'} · {fmt(r.hours)}h
+              {(()=>{const left=balLeft(bal.by[r.worker],r.type);if(left==null)return null;const after=left-r.hours;return <span style={{marginLeft:8,fontSize:11,color:after<0?T.red:T.muted}}>({fmtH(left)}h left → {fmtH(after)}h after{after<0?" — over allowance":""})</span>;})()}
+              {r.note&&<div style={{fontSize:11,color:T.muted,fontStyle:'italic'}}>{r.note}</div>}</div>
+            <div style={{display:'flex',gap:6}}>
+              <button onClick={()=>decideTimeOff(r,true)} disabled={saving} style={{background:T.green,color:'#000',border:'none',borderRadius:8,padding:'6px 12px',fontSize:12,fontWeight:800,cursor:'pointer',fontFamily:'inherit'}}>✓ Approve</button>
+              <button onClick={()=>decideTimeOff(r,false)} disabled={saving} style={{...ghostBtn,padding:'6px 12px',fontSize:12,color:T.red,borderColor:T.red+'60'}}>✗ Deny</button>
+            </div>
+          </div>))}
+        </div>}
         {canEdit&&<div style={{margin:'14px 0 8px'}}>
-          {!showHol&&<button onClick={()=>{setShowHol(true);setShowAdd(false);}} style={{...ghostBtn,width:'100%',fontSize:12,borderColor:T.purple,color:T.purple,marginBottom:8}}>🎉 Add Holiday Pay</button>}
+          {!showHol&&<button onClick={()=>{setShowHol(true);setShowAdd(false);setShowTo(false);}} style={{...ghostBtn,width:'100%',fontSize:12,borderColor:T.purple,color:T.purple,marginBottom:8}}>🎉 Add Holiday Pay</button>}
+          {!showTo&&<button onClick={()=>{setShowTo(true);setShowAdd(false);setShowHol(false);}} style={{...ghostBtn,width:'100%',fontSize:12,borderColor:T.teal,color:T.teal,marginBottom:8}}>🌴 Add Time Off (PTO / Vacation)</button>}
+          {showTo&&<div style={{...cardS,borderLeft:`3px solid ${T.teal}`,marginBottom:10}}>
+            <div style={{fontSize:12,fontWeight:800,color:T.teal,marginBottom:10}}>🌴 Time Off</div>
+            <div style={{display:'flex',gap:8,marginBottom:10}}>
+              {Object.entries(TIME_OFF).map(([k,m])=><button key={k} onClick={()=>setTo(t=>({...t,type:k}))} style={{flex:1,padding:'10px',borderRadius:12,border:`2px solid ${to.type===k?T.teal:T.border}`,background:to.type===k?T.teal+'18':T.surface,color:to.type===k?T.teal:T.sub,fontFamily:'inherit',fontWeight:800,fontSize:13,cursor:'pointer'}}>{m.icon} {m.label}</button>)}
+            </div>
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr 90px',gap:8,marginBottom:6}}>
+              <div><label style={lbl}>From *</label><input type="date" value={to.from} onChange={e=>setTo(t=>({...t,from:e.target.value}))} style={inp}/></div>
+              <div><label style={lbl}>To</label><input type="date" value={to.to} min={to.from} onChange={e=>setTo(t=>({...t,to:e.target.value}))} style={inp}/></div>
+              <div><label style={lbl}>Hrs / day</label><input type="number" step="0.5" value={to.hours} onChange={e=>setTo(t=>({...t,hours:e.target.value}))} style={{...inp,textAlign:'center',fontWeight:800}}/></div>
+            </div>
+            <div style={{fontSize:11,color:T.muted,marginBottom:10}}>{toDays.length?`${toDays.map(d=>new Date(d+'T12:00:00').toLocaleDateString('en-US',{weekday:'short',month:'numeric',day:'numeric'})).slice(0,5).join(' · ')}${toDays.length>5?' …':''} — ${toDays.length} day${toDays.length===1?'':'s'}, weekends skipped · ${(toDays.length*(parseFloat(to.hours)||0)).toFixed(1)} hrs each`:'Pick a date range.'}</div>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}}>
+              <label style={lbl}>Employees ({Object.values(to.picked).filter(Boolean).length} of {holidayCrew.length})</label>
+              <div style={{display:'flex',gap:6}}>
+                <button onClick={()=>setTo(t=>({...t,picked:Object.fromEntries(holidayCrew.map(n=>[n,true]))}))} style={{...ghostBtn,padding:'3px 9px',fontSize:11}}>All</button>
+                <button onClick={()=>setTo(t=>({...t,picked:{}}))} style={{...ghostBtn,padding:'3px 9px',fontSize:11}}>None</button>
+              </div>
+            </div>
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:4,maxHeight:220,overflowY:'auto',marginBottom:10}}>
+              {holidayCrew.map(n=>(<label key={n} style={{display:'flex',alignItems:'center',gap:6,fontSize:12,color:T.text,padding:'4px 6px',borderRadius:6,background:to.picked[n]?T.teal+'18':'transparent',cursor:'pointer'}}>
+                <input type="checkbox" checked={!!to.picked[n]} onChange={e=>setTo(t=>({...t,picked:{...t.picked,[n]:e.target.checked}}))} style={{accentColor:T.teal}}/><span style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{n}</span></label>))}
+            </div>
+            <div style={{display:'flex',gap:6,marginBottom:10}}>
+              <input list="holiday-add-names" value={hol.addName} onChange={e=>setHol(h=>({...h,addName:e.target.value}))} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();const n=(hol.addName||'').trim();if(n){setHol(h=>({...h,extra:[...new Set([...(h.extra||[]),n])],addName:''}));setTo(t=>({...t,picked:{...t.picked,[n]:true}}));}}}} placeholder="Add someone not listed (any division)…" style={{...inp,flex:1,fontSize:12}}/>
+              <button onClick={()=>{const n=(hol.addName||'').trim();if(n){setHol(h=>({...h,extra:[...new Set([...(h.extra||[]),n])],addName:''}));setTo(t=>({...t,picked:{...t.picked,[n]:true}}));}}} style={{...ghostBtn,padding:'6px 12px',fontSize:12}}>+ Add</button>
+            </div>
+            <div style={{marginBottom:10}}><label style={lbl}>Note (optional)</label><input value={to.note} onChange={e=>setTo(t=>({...t,note:e.target.value}))} placeholder="e.g. approved by Kurt 12/1" style={inp}/></div>
+            <div style={{fontSize:11,color:T.muted,marginBottom:10}}>Adds one approved time card per employee per day: {to.hours||0} regular hours, no job, marked {TIME_OFF[to.type].label}. Prints on the time card as {TIME_OFF[to.type].print}.</div>
+            <div style={{display:'flex',gap:8}}>
+              <button onClick={saveTimeOff} disabled={saving} style={{...primBtn,flex:2,borderRadius:10,background:T.teal,color:'#000'}}>{saving?"Saving…":`🌴 Add ${TIME_OFF[to.type].label}`}</button>
+              <button onClick={()=>setShowTo(false)} style={{...ghostBtn,flex:1,textAlign:'center'}}>Cancel</button>
+            </div>
+          </div>}
           {showHol&&<div style={{...cardS,borderLeft:`3px solid ${T.purple}`,marginBottom:10}}>
             <div style={{fontSize:12,fontWeight:800,color:T.purple,marginBottom:10}}>🎉 Holiday Pay</div>
             <div style={{display:'grid',gridTemplateColumns:'1fr 1.4fr 70px',gap:8,marginBottom:10}}>
