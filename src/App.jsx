@@ -2854,6 +2854,7 @@ const REQUIRED_MIGRATIONS=[
   {table:"estimates",col:"proposal_items",file:"proposal_items_migration.sql",why:"work items on proposals"},
   {table:"estimates",col:"job_links",file:"estimate_job_links_migration.sql",why:"attaching one estimate to several job numbers"},
   {table:"time_cards",col:"rig_day",file:"rig_pay_migration.sql",why:"rig pay days on time cards"},
+  {table:"time_cards",col:"truck_day",file:"allowances_migration.sql",why:"truck / cell phone allowance boxes on time cards"},
   {table:"hot_work_permits",col:"id",file:"hot_work_permit_migration.sql",why:"Hot Work Permit tab (Structural & Manufacturing)"},
   {table:"mfg_inventory",col:"id",file:"shop_inventory_migration.sql",why:"shop-wide Manufacturing inventory"},
   {table:"projects",col:"rate_sheet",file:"rate_sheet_migration.sql",why:"per-job rate sheet (Pipeline South)"},
@@ -4300,8 +4301,8 @@ const reportOwnerFields=(project)=>project._mfg?{project_id:null,mfg_job_id:proj
    without the column so hours still land; the link is added once the SQL runs. */
 let TC_NO_SOURCE_COL=false,TC_NO_RIG_COL=false;
 const tcColErr=(e)=>/source_id/i.test(String(e&&e.message||""));
-const tcRigErr=(e)=>/rig_day/i.test(String(e&&e.message||""));
-function tcStrip(body){let b={...body};if(TC_NO_SOURCE_COL)delete b.source_id;if(TC_NO_RIG_COL)delete b.rig_day;return b;}
+const tcRigErr=(e)=>/rig_day|truck_day|cell_day/i.test(String(e&&e.message||""));
+function tcStrip(body){let b={...body};if(TC_NO_SOURCE_COL)delete b.source_id;if(TC_NO_RIG_COL){delete b.rig_day;delete b.truck_day;delete b.cell_day;}return b;}
 async function tcCreate(body){
   try{return await API.timeCards.create(tcStrip(body));}
   catch(e){if(tcColErr(e))TC_NO_SOURCE_COL=true;else if(tcRigErr(e))TC_NO_RIG_COL=true;else throw e;return API.timeCards.create(tcStrip(body));}
@@ -9974,12 +9975,13 @@ function printEmployeeTimecards(cards,from,to,selectedJobs,projects,preOpenedWin
     const shop=c.mfg_job_id?(mfgJobs||[]).find(j=>j.id===c.mfg_job_id):null;
     const shopName=shop?.job_number
       ||(c.source==="shop"?String(c.notes||"").match(/Shop labor — ([^\s·]+)/)?.[1]:null);
-    const rig=c.rig_day?1:0,rigPay=0;
-    byEmployee[name].entries.push({...c,reg,ot,travel,total,rig,rigPay,
+    const rig=c.rig_day?1:0,rigPay=0,truck=c.truck_day?1:0,cell=c.cell_day?1:0;
+    byEmployee[name].entries.push({...c,reg,ot,travel,total,rig,rigPay,truck,cell,
       projName:c.source==="holiday"?`HOLIDAY — ${String(c.notes||"").replace(/^Holiday\s*[—-]\s*/,"").split(" · ")[0]||""}`:(proj?.name||shopName||"General"),
       projAfe:c.source==="holiday"?"Holiday":(proj?.afe||(shopName?"Shop":""))});
     byEmployee[name].reg+=reg;byEmployee[name].ot+=ot;byEmployee[name].travel+=travel;byEmployee[name].total+=total;
     byEmployee[name].rig=(byEmployee[name].rig||0)+rig;byEmployee[name].rigPay=(byEmployee[name].rigPay||0)+rigPay;
+    byEmployee[name].truck=(byEmployee[name].truck||0)+truck;byEmployee[name].cell=(byEmployee[name].cell||0)+cell;
   });
   const employees=Object.values(byEmployee).sort((a,b)=>a.name.localeCompare(b.name));
   const fmtD=d=>{if(!d)return"";const[y,m,dy]=d.split("-");return`${m}/${dy}/${y}`;};
@@ -10028,26 +10030,28 @@ ${employees.length===0
     <div class="period">Report Period: ${fmtD(from)} — ${fmtD(to)}</div>
   </div>
   <table>
-    <thead><tr><th>Date</th><th>Project</th><th>AFE/PO</th><th style="text-align:center">REG</th><th style="text-align:center">OT</th><th style="text-align:center">TRAVEL</th>${emp.rig>0?'<th style="text-align:center">RIG</th>':''}<th style="text-align:center">TOTAL</th><th>Notes</th></tr></thead>
+    <thead><tr><th>Date</th><th>Project</th><th>AFE/PO</th><th style="text-align:center">REG</th><th style="text-align:center">OT</th><th style="text-align:center">TRAVEL</th>${emp.rig>0?'<th style="text-align:center">RIG</th>':''}${emp.truck>0?'<th style="text-align:center">TRUCK</th>':''}${emp.cell>0?'<th style="text-align:center">CELL</th>':''}<th style="text-align:center">TOTAL</th><th>Notes</th></tr></thead>
     <tbody>
       ${emp.entries.sort((a,b)=>(a.date||"").localeCompare(b.date||"")).map(e=>`
       <tr><td>${fmtD(e.date)}</td><td>${e.projName}</td><td style="text-align:center">${e.projAfe||"—"}</td>
       <td style="text-align:center;color:#166534;font-weight:600">${fmtN(e.reg)}</td>
       <td style="text-align:center;color:#b45309;font-weight:600">${fmtN(e.ot)}</td>
       <td style="text-align:center;color:#1e40af;font-weight:600">${fmtN(e.travel)}</td>
-      ${emp.rig>0?`<td style="text-align:center;color:#c2410c;font-weight:700">${e.rig?"✓":"—"}</td>`:""}
+      ${emp.rig>0?`<td style="text-align:center;color:#c2410c;font-weight:700">${e.rig?"✓":"—"}</td>`:""}${emp.truck>0?`<td style="text-align:center;color:#166534;font-weight:700">${e.truck?"✓":"—"}</td>`:""}${emp.cell>0?`<td style="text-align:center;color:#1e40af;font-weight:700">${e.cell?"✓":"—"}</td>`:""}
       <td style="text-align:center;font-weight:800">${fmtN(e.total)}</td>
       <td style="font-size:8pt;color:#6b7280">${(e.notes||"").replace("Auto-filled from daily report","Auto")}</td></tr>`).join("")}
     </tbody>
     <tfoot><tr class="totals-row"><td colspan="3"><strong>TOTALS — ${emp.name.toUpperCase()}</strong></td>
     <td style="text-align:center">${fmtN(emp.reg)}</td><td style="text-align:center">${fmtN(emp.ot)}</td>
-    <td style="text-align:center">${fmtN(emp.travel)}</td>${emp.rig>0?`<td style="text-align:center">${emp.rig} day${emp.rig===1?"":"s"}</td>`:""}<td style="text-align:center"><strong>${fmtN(emp.total)}</strong></td><td></td></tr></tfoot>
+    <td style="text-align:center">${fmtN(emp.travel)}</td>${emp.rig>0?`<td style="text-align:center">${emp.rig} day${emp.rig===1?"":"s"}</td>`:""}${emp.truck>0?`<td style="text-align:center">✓</td>`:""}${emp.cell>0?`<td style="text-align:center">✓</td>`:""}<td style="text-align:center"><strong>${fmtN(emp.total)}</strong></td><td></td></tr></tfoot>
   </table>
   <div class="summary">
     <div class="sum-box reg"><div class="sum-label">Regular</div><div class="sum-val">${fmtN(emp.reg)}h</div></div>
     <div class="sum-box ot"><div class="sum-label">Overtime</div><div class="sum-val">${fmtN(emp.ot)}h</div></div>
     <div class="sum-box travel"><div class="sum-label">Travel</div><div class="sum-val">${fmtN(emp.travel)}h</div></div>
     ${emp.rig>0?`<div class="sum-box" style="background:#ffedd5;border:1px solid #fdba74"><div class="sum-label">Rig Pay Days</div><div class="sum-val">${emp.rig}</div><div style="font-size:7.5pt;color:#9a3412">apply this employee's rig rate</div></div>`:""}
+    ${emp.truck>0?`<div class="sum-box" style="background:#dcfce7;border:1px solid #86efac"><div class="sum-label">Truck Allowance</div><div class="sum-val">✓</div><div style="font-size:7.5pt;color:#166534">monthly — pay this period</div></div>`:""}
+    ${emp.cell>0?`<div class="sum-box" style="background:#dbeafe;border:1px solid #93c5fd"><div class="sum-label">Cell Allowance</div><div class="sum-val">✓</div><div style="font-size:7.5pt;color:#1e40af">monthly — pay this period</div></div>`:""}
     <div class="sum-box total"><div class="sum-label">TOTAL HOURS</div><div class="sum-val">${fmtN(emp.total)}</div></div>
   </div>
   <div class="sigs">
@@ -10339,9 +10343,11 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
   const [openWorker,setOpenWorker]=useState(null);   // worker name expanded in the summary list
   const [grid,setGrid]=useState({});                  // {cardId:{reg_hours,ot_hours,travel_hours}} unsaved edits
   const [gridNote,setGridNote]=useState("");
-  const GRID_KEYS=["reg_hours","ot_hours","travel_hours","rig_day","date","job"];
-  // Rig column: PMs always see it (to tick days); read-only viewers only when something is ticked.
-  const anyRig=canEdit||filtered.some(c=>c.rig_day);
+  const GRID_KEYS=["reg_hours","ot_hours","travel_hours","rig_day","truck_day","cell_day","date","job"];
+  // Rig / Truck / Cell columns: PMs always see them (to tick days); read-only viewers only when something is ticked.
+  const anyRig=canEdit||filtered.some(c=>c.rig_day||c.truck_day||c.cell_day);
+  const FLAG_COLS=[["rig_day","🚚","Rig","Used own rig this day — rig pay applies",T.orange],["truck_day","🛻","Truck","Truck allowance applies — tick once in the month it's paid",T.green],["cell_day","📱","Cell","Cell phone allowance applies — tick once in the month it's paid",T.blue]];
+  const GRID_COLS=anyRig?'150px 1fr 64px 64px 64px 44px 44px 44px 64px 82px 28px':'150px 1fr 64px 64px 64px 64px 82px 28px';
   // "job" is a synthetic key: "p:<project_id>" or "m:<mfg_job_id>"
   const jobKeyOf=(c)=>c.project_id?`p:${c.project_id}`:c.mfg_job_id?`m:${c.mfg_job_id}`:"";
   const curVal=(c,k)=>k==="job"?jobKeyOf(c):(c[k]??"");
@@ -10357,7 +10363,7 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
       for(const c of changed){
         const d=grid[c.id];
         const reg=parseFloat(d.reg_hours??c.reg_hours)||0,ot=parseFloat(d.ot_hours??c.ot_hours)||0,tr=parseFloat(d.travel_hours??c.travel_hours)||0;
-        const rigDay=!!(d.rig_day??c.rig_day);
+        const rigDay=!!(d.rig_day??c.rig_day),truckDay=!!(d.truck_day??c.truck_day),cellDay=!!(d.cell_day??c.cell_day);
         const jk=d.job!==undefined?d.job:jobKeyOf(c);
         const project_id=jk.startsWith("p:")?jk.slice(2):null;
         const mfg_job_id=jk.startsWith("m:")?jk.slice(2):null;
@@ -10366,7 +10372,7 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
         if(d.date!==undefined&&d.date!==c.date)moved.push(`date ${c.date}→${d.date}`);
         if(jk!==jobKeyOf(c))moved.push(`job ${jobOf(c)||'—'}→${jobOf({project_id,mfg_job_id})||'—'}`);
         const body={reg_hours:reg,ot_hours:ot,travel_hours:tr,total_hours:reg+ot+tr,
-          ...(TC_NO_RIG_COL?{}:{rig_day:rigDay}),
+          ...(TC_NO_RIG_COL?{}:{rig_day:rigDay,truck_day:truckDay,cell_day:cellDay}),
           date:d.date!==undefined&&d.date?d.date:c.date,
           project_id,mfg_job_id,
           division:proj?.division||(mfg_job_id?"Manufacturing":c.division||null),
@@ -10382,7 +10388,7 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
     }catch(e){setErr(e.message);}
     setSaving(false);
   }
-  const [add,setAdd]=useState({worker_name:"",date:today(),project_id:"",mfg_job_id:"",classification:"",reg_hours:"",ot_hours:"",travel_hours:"",rig_day:false,reason:""});
+  const [add,setAdd]=useState({worker_name:"",date:today(),project_id:"",mfg_job_id:"",classification:"",reg_hours:"",ot_hours:"",travel_hours:"",rig_day:false,truck_day:false,cell_day:false,reason:""});
   const t=(c)=>{const r=parseFloat(c.reg_hours)||0,o=parseFloat(c.ot_hours)||0,v=parseFloat(c.travel_hours)||0;return c.total_hours!=null&&c.total_hours!==""?parseFloat(c.total_hours):r+o+v;};
 
   function startEdit(c){
@@ -10427,7 +10433,7 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
         division:proj?.division||(add.mfg_job_id?"Manufacturing":null),
         classification:add.classification||null,
         reg_hours:reg,ot_hours:ot,travel_hours:tr,total_hours:reg+ot+tr,
-        ...(add.rig_day?{rig_day:true}:{}),
+        ...(add.rig_day?{rig_day:true}:{}),...(add.truck_day?{truck_day:true}:{}),...(add.cell_day?{cell_day:true}:{}),
         source:"manual",status:"pending",
         notes:`Added by ${user.name}${add.reason?": "+add.reason:""}`,
         edited_by:user.name,edited_at:new Date().toISOString(),edit_reason:add.reason||null};
@@ -10526,11 +10532,11 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
   const byWorker={};
   filtered.forEach(c=>{
     const n=c.worker_name||'?';
-    if(!byWorker[n])byWorker[n]={name:n,total:0,ot:0,reg:0,travel:0,rig:0,rigPay:0};
+    if(!byWorker[n])byWorker[n]={name:n,total:0,ot:0,reg:0,travel:0,rig:0,rigPay:0,truck:0,cell:0};
     const reg=parseFloat(c.reg_hours)||0;const ot=parseFloat(c.ot_hours)||0;const trav=parseFloat(c.travel_hours)||0;
     const tot=c.total_hours?parseFloat(c.total_hours):reg+ot+trav;
     byWorker[n].total+=tot;byWorker[n].ot+=ot;byWorker[n].reg+=reg;byWorker[n].travel+=trav;
-    if(c.rig_day)byWorker[n].rig+=1;
+    if(c.rig_day)byWorker[n].rig+=1;if(c.truck_day)byWorker[n].truck+=1;if(c.cell_day)byWorker[n].cell+=1;
   });
   const workerRows=Object.values(byWorker).sort((a,b)=>b.total-a.total);
   const fmt=n=>Number(n||0).toFixed(1);
@@ -10687,6 +10693,8 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
               <div style={{display:'flex',gap:12,fontSize:11,color:T.muted,flexWrap:'wrap'}}>
                 <span>Reg: <strong style={{color:T.sub}}>{fmt(w.reg)}h</strong></span>
                 {w.rig>0&&<span style={{marginLeft:10}}>🚚 Rig pay: <strong style={{color:T.orange}}>{w.rig} day{w.rig===1?'':'s'}</strong></span>}
+                {w.truck>0&&<span style={{marginLeft:10}}>🛻 <strong style={{color:T.green}}>Truck allowance</strong></span>}
+                {w.cell>0&&<span style={{marginLeft:10}}>📱 <strong style={{color:T.blue}}>Cell allowance</strong></span>}
                 {w.ot>0&&<span>OT: <strong style={{color:T.yellow}}>{fmt(w.ot)}h</strong></span>}
                 {w.travel>0&&<span>Travel: <strong style={{color:T.blue}}>{fmt(w.travel)}h</strong></span>}
                 {unconf.length>0?<span style={{color:T.red}}>not confirmed by employee</span>:mine.length>0&&<span style={{color:T.green}}>confirmed by employee</span>}
@@ -10696,8 +10704,8 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
                 </>);})()}
             </div>
             {open&&<div style={{marginTop:10,paddingTop:10,borderTop:`1px solid ${T.border}`}}>
-              <div style={{display:'grid',gridTemplateColumns:anyRig?'150px 1fr 64px 64px 64px 52px 64px 82px 28px':'150px 1fr 64px 64px 64px 64px 82px 28px',gap:6,fontSize:10,fontWeight:800,color:T.muted,textTransform:'uppercase',letterSpacing:'0.5px',marginBottom:4,alignItems:'end'}}>
-                <div>Date</div><div>Job</div><div style={{textAlign:'center'}}>Reg</div><div style={{textAlign:'center'}}>OT</div><div style={{textAlign:'center'}}>Travel</div>{anyRig&&<div style={{textAlign:'center'}} title="Tick the days this person used their own rig — payroll applies their rig rate">🚚 Rig</div>}<div style={{textAlign:'right'}}>Total</div><div style={{textAlign:'center'}}>Status</div><div></div>
+              <div style={{display:'grid',gridTemplateColumns:GRID_COLS,gap:6,fontSize:10,fontWeight:800,color:T.muted,textTransform:'uppercase',letterSpacing:'0.5px',marginBottom:4,alignItems:'end'}}>
+                <div>Date</div><div>Job</div><div style={{textAlign:'center'}}>Reg</div><div style={{textAlign:'center'}}>OT</div><div style={{textAlign:'center'}}>Travel</div>{anyRig&&FLAG_COLS.map(([k,ic,l,tip])=><div key={k} style={{textAlign:'center'}} title={tip}>{ic} {l}</div>)}<div style={{textAlign:'right'}}>Total</div><div style={{textAlign:'center'}}>Status</div><div></div>
               </div>
               {[...mine].sort((a,b)=>(a.date||'').localeCompare(b.date||'')).map(c=>{
                 const reg=parseFloat(gridVal(c,'reg_hours'))||0,ot=parseFloat(gridVal(c,'ot_hours'))||0,tr=parseFloat(gridVal(c,'travel_hours'))||0;
@@ -10707,10 +10715,10 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
                   const od=cardDiv(c)||'other';const ap=(c.status||'pending')==='approved';
                   const dowB=c.date?new Date(c.date+'T12:00:00').toLocaleDateString('en-US',{weekday:'short'}):'';
                   return(
-                    <div key={c.id} style={{display:'grid',gridTemplateColumns:anyRig?'150px 1fr 64px 64px 64px 52px 64px 82px 28px':'150px 1fr 64px 64px 64px 64px 82px 28px',gap:6,alignItems:'center',marginBottom:5,padding:'6px 6px',margin:'0 -6px 5px',borderRadius:8,background:T.surface,color:T.muted,fontSize:12}}>
+                    <div key={c.id} style={{display:'grid',gridTemplateColumns:GRID_COLS,gap:6,alignItems:'center',marginBottom:5,padding:'6px 6px',margin:'0 -6px 5px',borderRadius:8,background:T.surface,color:T.muted,fontSize:12}}>
                       <div style={{fontWeight:700}}>{dowB} <span style={{fontWeight:500}}>{(c.date||'').slice(5).replace('-','/')}</span></div>
                       <div style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>→ {jobOf(c)||'—'} <span style={{...pill((DIV_META[od]||{}).color||T.muted),fontSize:9,marginLeft:4}}>{od}</span>{c.flagged_by&&<span title={c.flag_note||''} style={{color:T.red,marginLeft:6}}>⚑ flagged</span>}</div>
-                      <div style={{textAlign:'center'}}>{fmt(c.reg_hours)}</div><div style={{textAlign:'center'}}>{fmt(c.ot_hours)}</div><div style={{textAlign:'center'}}>{fmt(c.travel_hours)}</div>{anyRig&&<div style={{textAlign:'center',color:T.orange,fontWeight:800}}>{c.rig_day?'✓':'—'}</div>}
+                      <div style={{textAlign:'center'}}>{fmt(c.reg_hours)}</div><div style={{textAlign:'center'}}>{fmt(c.ot_hours)}</div><div style={{textAlign:'center'}}>{fmt(c.travel_hours)}</div>{anyRig&&FLAG_COLS.map(([k,,,,col])=><div key={k} style={{textAlign:'center',color:col,fontWeight:800}}>{c[k]?'✓':'—'}</div>)}
                       <div style={{textAlign:'right',fontWeight:800}}>{fmt(t(c))}</div>
                       <div style={{textAlign:'center',fontSize:10,color:ap?T.green:T.yellow,lineHeight:1.2}}>{ap?`✓ ${od} PM`:`awaiting ${od}`}</div>
                       {canEdit?<button onClick={()=>flagCard(c)} title="Flag this day for the other division's PM" style={{background:'none',border:'none',color:c.flagged_by?T.red:T.muted,cursor:'pointer',fontSize:13,padding:0}}>⚑</button>:<div/>}
@@ -10723,7 +10731,7 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
                 const jobKey=gridVal(c,'job');
                 const jobKnown=jobKey===""||(jobKey.startsWith('p:')&&projects.some(p=>p.id===jobKey.slice(2)))||(jobKey.startsWith('m:')&&mfgJobs.some(j=>j.id===jobKey.slice(2)));
                 return(
-                  <div key={c.id} title={otherDiv?`${otherDiv} division's time card — you can edit it as admin`:undefined} style={{display:'grid',gridTemplateColumns:anyRig?'150px 1fr 64px 64px 64px 52px 64px 82px 28px':'150px 1fr 64px 64px 64px 64px 82px 28px',gap:6,alignItems:'center',marginBottom:5,...(otherDiv?{padding:'4px 6px',margin:'0 -6px 5px',borderRadius:8,borderLeft:`3px solid ${(DIV_META[otherDiv]||{}).color||T.muted}`,background:T.surface}:{})}}>
+                  <div key={c.id} title={otherDiv?`${otherDiv} division's time card — you can edit it as admin`:undefined} style={{display:'grid',gridTemplateColumns:GRID_COLS,gap:6,alignItems:'center',marginBottom:5,...(otherDiv?{padding:'4px 6px',margin:'0 -6px 5px',borderRadius:8,borderLeft:`3px solid ${(DIV_META[otherDiv]||{}).color||T.muted}`,background:T.surface}:{})}}>
                     {canEdit
                       ?<div style={{display:'flex',alignItems:'center',gap:4}}>
                         <span style={{fontSize:11,fontWeight:800,color:otherDiv?((DIV_META[otherDiv]||{}).color||T.text):T.text,width:28}} title={otherDiv||''}>{dow}</span>
@@ -10744,12 +10752,12 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
                       <input type="number" step="0.25" value={gridVal(c,'reg_hours')} onChange={e=>setCell(c,'reg_hours',e.target.value)} style={cell}/>
                       <input type="number" step="0.25" value={gridVal(c,'ot_hours')} onChange={e=>setCell(c,'ot_hours',e.target.value)} style={cell}/>
                       <input type="number" step="0.25" value={gridVal(c,'travel_hours')} onChange={e=>setCell(c,'travel_hours',e.target.value)} style={cell}/>
-                      {anyRig&&<div style={{display:'flex',justifyContent:'center'}}><input type="checkbox" checked={!!gridVal(c,'rig_day')} onChange={e=>setCell(c,'rig_day',e.target.checked)} title="Used own rig this day — rig pay applies" style={{width:20,height:20,accentColor:T.orange,cursor:'pointer'}}/></div>}
+                      {anyRig&&FLAG_COLS.map(([k,,,tip,col])=><div key={k} style={{display:'flex',justifyContent:'center'}}><input type="checkbox" checked={!!gridVal(c,k)} onChange={e=>setCell(c,k,e.target.checked)} title={tip} style={{width:20,height:20,accentColor:col,cursor:'pointer'}}/></div>)}
                     </>:<>
                       <div style={{textAlign:'center',fontSize:13}}>{fmt(reg)}</div>
                       <div style={{textAlign:'center',fontSize:13,color:T.yellow}}>{fmt(ot)}</div>
                       <div style={{textAlign:'center',fontSize:13,color:T.blue}}>{fmt(tr)}</div>
-                      {anyRig&&<div style={{textAlign:'center',fontSize:13,color:T.orange,fontWeight:800}}>{c.rig_day?'✓':'—'}</div>}
+                      {anyRig&&FLAG_COLS.map(([k,,,,col])=><div key={k} style={{textAlign:'center',fontSize:13,color:col,fontWeight:800}}>{c[k]?'✓':'—'}</div>)}
                     </>}
                     <div style={{textAlign:'right',fontSize:14,fontWeight:900,color:T.green}} title={`${c.status||'pending'}${c.edited_by?` · edited by ${c.edited_by}${c.edit_reason?': '+c.edit_reason:''}`:''}`}>
                       {c.edited_by&&<span style={{fontSize:10,color:T.blue,marginRight:3}}>✎</span>}
@@ -10856,6 +10864,10 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
               <div><label style={lbl}>Travel</label><input type="number" step="0.25" value={add.travel_hours} onChange={e=>setAdd(a=>({...a,travel_hours:e.target.value}))} style={{...inp,textAlign:'center'}}/></div>
             </div>
             <label style={{display:'flex',alignItems:'center',gap:8,marginBottom:10,fontSize:12.5,color:T.sub,cursor:'pointer'}}><input type="checkbox" checked={!!add.rig_day} onChange={e=>setAdd(a=>({...a,rig_day:e.target.checked}))} style={{width:18,height:18,accentColor:T.orange}}/>🚚 Rig pay applies (used own rig)</label>
+            <div style={{display:'flex',gap:16,marginBottom:10,flexWrap:'wrap'}}>
+              <label style={{display:'flex',alignItems:'center',gap:8,fontSize:12.5,color:T.sub,cursor:'pointer'}}><input type="checkbox" checked={!!add.truck_day} onChange={e=>setAdd(a=>({...a,truck_day:e.target.checked}))} style={{width:18,height:18,accentColor:T.green}}/>🛻 Truck allowance</label>
+              <label style={{display:'flex',alignItems:'center',gap:8,fontSize:12.5,color:T.sub,cursor:'pointer'}}><input type="checkbox" checked={!!add.cell_day} onChange={e=>setAdd(a=>({...a,cell_day:e.target.checked}))} style={{width:18,height:18,accentColor:T.blue}}/>📱 Cell phone allowance</label>
+            </div>
             <div style={{marginBottom:10}}><label style={lbl}>Reason</label><input value={add.reason} onChange={e=>setAdd(a=>({...a,reason:e.target.value}))} placeholder="e.g. No daily report filed 9/18" style={inp}/></div>
             <div style={{display:'flex',gap:8}}>
               <button onClick={saveAdd} disabled={saving} style={{...primBtn,flex:2,borderRadius:12,background:T.green,color:'#000',opacity:saving?0.6:1}}>{saving?'Saving…':'Save Card'}</button>
