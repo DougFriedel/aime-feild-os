@@ -2085,7 +2085,8 @@ function AccountingScreen({user,projects,onBack}){
    two people enter it at the same time.
    Status flow: entered → pm_approved → approved | rejected → processed → paid
    After the job's PM approves, every invoice goes to AP_FINAL_APPROVER for
-   final approval automatically; nobody has to assign it. Once final approval
+   final approval automatically; nobody has to assign it. The final approver
+   sees everything but never acts at the PM stage. Once final approval
    is given, whoever entered the invoice is notified it's ready for Foundation.
    Every change is appended to `history` (who / when / what).
    ═══════════════════════════════════════════════════════════════════ */
@@ -2469,8 +2470,10 @@ function ApInvoicesScreen({user,projects,onBack,embedded}){
     const body={status,...extra,history:[...(r.history||[]),entry],updated_at:entry.at};
     // PM approval: goes to the final approver automatically.
     const pmApproving=status==="pm_approved"&&r.status==="entered";
-    // Final approval (also covers the final approver approving their own job's invoice in one step).
-    const finalApproving=status==="approved"&&(r.status==="pm_approved"||r.status==="entered");
+    // Final approval only after a PM has approved — two different people on every invoice.
+    if(status==="approved"&&r.status==="entered"){setErr(`${r.vendor} #${r.invoice_no} needs PM approval first.`);return;}
+    if(status==="pm_approved"&&isApFinalApprover(user)){setErr("Final approver doesn't give PM approval — the assigned PM does.");return;}
+    const finalApproving=status==="approved"&&r.status==="pm_approved";
     if(pmApproving)Object.assign(body,{approved_by:user.name,approved_at:entry.at,final_approver:AP_FINAL_APPROVER,final_approved_by:null,final_approved_at:null,rejected_by:null,rejected_at:null,reject_reason:null});
     if(finalApproving)Object.assign(body,{final_approver:AP_FINAL_APPROVER,final_approved_by:user.name,final_approved_at:entry.at,rejected_by:null,rejected_at:null,reject_reason:null},
       r.status==="entered"?{approved_by:user.name,approved_at:entry.at}:{});
@@ -2573,10 +2576,11 @@ function ApInvoicesScreen({user,projects,onBack,embedded}){
             </div>}
             <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:8}}>
               {r.file_url&&<a href={r.file_url} target="_blank" rel="noreferrer" style={{...ghostBtn,padding:"7px 12px",fontSize:12,textDecoration:"none"}}>📎 View invoice</a>}
-              {canApprove&&r.status==="entered"&&mine&&<>
-                <button onClick={()=>canFinal?act(r,"approved",{},"approved (PM and final)"):act(r,"pm_approved",{},`sent to ${AP_FINAL_APPROVER} for final approval`)} style={{...primBtn,padding:"7px 14px",borderRadius:10,fontSize:12,background:T.green,color:"#000"}}>{canFinal?"✓ Approve (final)":"✓ Approve"}</button>
+              {canFinal&&r.status==="entered"&&<span style={{fontSize:11,color:T.muted,alignSelf:"center"}}>Waiting on {r.assigned_pm||`the ${divOf(r)} PM`} for PM approval — it comes to you after.</span>}
+              {canApprove&&!canFinal&&r.status==="entered"&&mine&&<>
+                <button onClick={()=>act(r,"pm_approved",{},`sent to ${AP_FINAL_APPROVER} for final approval`)} style={{...primBtn,padding:"7px 14px",borderRadius:10,fontSize:12,background:T.green,color:"#000"}}>✓ Approve</button>
                 <button onClick={()=>{const n=window.prompt("Reason for rejecting (accounting will see this):","");if(n===null)return;act(r,"rejected",{},n);}} style={{...ghostBtn,padding:"7px 12px",fontSize:12,color:T.red,borderColor:T.red+"60"}}>✕ Reject</button></>}
-              {canApprove&&r.status==="entered"&&!mine&&<span style={{fontSize:11,color:T.muted,alignSelf:"center"}}>Assigned to {r.assigned_pm||`the ${divOf(r)} PM`} — reassign it if it's yours or you know whose it is.</span>}
+              {canApprove&&!canFinal&&r.status==="entered"&&!mine&&<span style={{fontSize:11,color:T.muted,alignSelf:"center"}}>Assigned to {r.assigned_pm||`the ${divOf(r)} PM`} — reassign it if it's yours or you know whose it is.</span>}
               {(canEnter||canApprove)&&r.status==="entered"&&<select value={r.assigned_pm||""} onChange={async e=>{const v=e.target.value||null;if(v===(r.assigned_pm||null))return;
                   try{await sb(`/ap_invoices?id=eq.${r.id}`,{method:"PATCH",body:{assigned_pm:v,history:[...(r.history||[]),{at:new Date().toISOString(),by:user.name,action:"reassigned",note:v?`to ${v}`:"unassigned"}]}});setRows(rs=>rs.map(x=>x.id===r.id?{...x,assigned_pm:v}:x));
                     if(v&&v!==user.name)notify("ap_invoice",`Invoice to approve: ${r.vendor} #${r.invoice_no}`,`${user.name} passed ${r.vendor} #${r.invoice_no} (${money(r.amount)}) to you for approval${r.entered_by?` (entered by ${r.entered_by})`:""}`,{to:v,project_id:r.project_id||null});
