@@ -1382,7 +1382,7 @@ function mondayOf(d){
 function addDays(d,n){const x=new Date(d);x.setDate(x.getDate()+n);return x;}
 const isoOf=(d)=>d.toISOString().slice(0,10);
 
-function MyHoursScreen({user,onBack}){
+function MyHoursScreen({user,onBack,onJobs}){
   const [weekStart,setWeekStart]=useState(()=>mondayOf(new Date()));
   const [cards,setCards]=useState([]);
   const [shop,setShop]=useState([]);
@@ -1394,9 +1394,69 @@ function MyHoursScreen({user,onBack}){
   const [loading,setLoading]=useState(true);
   const [busy,setBusy]=useState(false);
   const [err,setErr]=useState("");
-  const [tab,setTab]=useState("hours");
+  const [tab,setTab]=useState("cards");       // cards | timeoff | alerts | certs
   const [now,setNow]=useState(Date.now());
-  // Time off request (PTO / Vacation) — goes in pending until a PM approves it.
+  const [projects,setProjects]=useState([]);
+  const [myTimeOff,setMyTimeOff]=useState([]);   // every PTO / vacation / holiday card this year, for the Time Off tab
+  const [notifs,setNotifs]=useState([]);
+  const [printing,setPrinting]=useState(false);
+  const yr=new Date().getFullYear();
+  // My Documents (files HR/PMs upload to me, or I upload: licenses, cert cards, W-4…)
+  const [docs,setDocs]=useState([]);const [docsMissing,setDocsMissing]=useState(false);const [docUp,setDocUp]=useState(false);const [docKind,setDocKind]=useState("Certification card");
+  async function loadDocs(){try{const r=await sb(`/user_documents?worker_name=eq.${encodeURIComponent(user.name)}&order=created_at.desc`,{silent:true});setDocs(r||[]);setDocsMissing(false);}catch(e){if(/user_documents/.test(String(e.message)))setDocsMissing(true);}}
+  useEffect(()=>{loadDocs();},[user.name]);
+  async function uploadDoc(file){
+    if(!file)return;setDocUp(true);
+    try{
+      const safe=file.name.replace(/[^A-Za-z0-9._-]+/g,"_");const path=`employee/${encodeURIComponent(user.name)}/${Date.now()}_${safe}`;
+      await storageUpload("documents",path,file,file.type||undefined);
+      await sb("/user_documents",{method:"POST",body:{worker_name:user.name,kind:docKind,file_name:file.name,file_url:storagePublicUrl("documents",path),uploaded_by:user.name}});
+      await loadDocs();
+    }catch(e){setErr(e.message);}
+    setDocUp(false);
+  }
+  async function deleteDoc(d){if(d.uploaded_by!==user.name){setErr("Only the person who uploaded this (or your PM) can remove it.");return;}if(!window.confirm(`Remove ${d.file_name}?`))return;try{await sb(`/user_documents?id=eq.${d.id}`,{method:"DELETE"});await loadDocs();}catch(e){setErr(e.message);}}
+  // Profile
+  const [prof,setProf]=useState(null);const [profSaving,setProfSaving]=useState(false);
+  useEffect(()=>{if(crew)setProf({phone:crew.phone||"",email:crew.email||"",emergency_name:crew.emergency_name||"",emergency_phone:crew.emergency_phone||"",emergency_relation:crew.emergency_relation||""});},[crew]);
+  async function saveProfile(){
+    if(!crew)return;setProfSaving(true);
+    try{await API.crew.update(crew.id,prof);setCrew(c=>({...c,...prof}));if(prof.email!==undefined)await sb(`/user_profiles?name=eq.${encodeURIComponent(user.name)}`,{method:"PATCH",body:{email:prof.email||null},silent:true}).catch(()=>{});setErr("");alert("Saved.");}
+    catch(e){setErr(/emergency_/.test(String(e.message))?"Run employee_portal_migration.sql first.":e.message);}
+    setProfSaving(false);
+  }
+  const [pinF,setPinF]=useState({old:"",n1:"",n2:""});const [pinBusy,setPinBusy]=useState(false);
+  async function changePin(){
+    if(!pinF.old||!pinF.n1){setErr("Enter your current PIN and a new one.");return;}
+    if(pinF.n1!==pinF.n2){setErr("New PINs don't match.");return;}
+    if(!/^\d{4,8}$/.test(pinF.n1)){setErr("PIN must be 4–8 digits.");return;}
+    setPinBusy(true);
+    try{const r=await rpc("change_my_pin",{p_name:user.name,p_old_pin:pinF.old,p_new_pin:pinF.n1});if(r===false||(r&&r.ok===false))throw new Error("Current PIN is wrong.");setPinF({old:"",n1:"",n2:""});alert("PIN changed. Use the new one next time you sign in.");}
+    catch(e){setErr(/change_my_pin/.test(String(e.message))&&/exist|PGRST202/.test(String(e.message))?"Run employee_portal_migration.sql first.":e.message);}
+    setPinBusy(false);
+  }
+  async function loadPortal(){
+    const [pj,toff,nt]=await Promise.all([
+      API.projects.list().catch(()=>[]),
+      sb(`/time_cards?worker_name=eq.${encodeURIComponent(user.name)}&source=in.(pto,vacation,holiday)&date=gte.${yr}-01-01&order=date.asc`,{silent:true}).catch(()=>[]),
+      API.notifications.list(user.name).catch(()=>[]),
+    ]);
+    setProjects(pj||[]);setMyTimeOff(toff||[]);setNotifs(nt||[]);
+  }
+  useEffect(()=>{loadPortal();},[user.name]);
+  async function printMyCard(){
+    setPrinting(true);
+    try{
+      const [cs,mj]=await Promise.all([API.timeCards.byRange(from,to).then(r=>(r||[]).filter(c=>c.worker_name===user.name)),API.mfg.jobs.list().catch(()=>[])]);
+      let allow=[];try{allow=await sb(`/time_card_allowances?worker_name=eq.${encodeURIComponent(user.name)}&month=in.(${from.slice(0,7)}-01,${to.slice(0,7)}-01)`,{silent:true})||[];}catch{}
+      if(!cs.length){alert("No hours on your card for this week.");setPrinting(false);return;}
+      printEmployeeTimecards(cs,from,to,null,projects,null,mj,allow);
+    }catch(e){setErr(e.message);}
+    setPrinting(false);
+  }
+  async function markRead(n){try{await API.notifications.markRead(n.id);setNotifs(ns=>ns.map(x=>x.id===n.id?{...x,read:true}:x));}catch{}}
+  async function markAllRead(){try{await API.notifications.markAllRead(user.name);setNotifs(ns=>ns.map(x=>({...x,read:true})));}catch{}}
+  // Time off request (PTO / vacation) — goes in pending until a PM approves it.
   const [showReq,setShowReq]=useState(false);
   const [req,setReq]=useState({type:"pto",from:"",to:"",hours:"8",note:""});
   const reqDays=weekdaysBetween(req.from,req.to||req.from);
@@ -1413,13 +1473,13 @@ function MyHoursScreen({user,onBack}){
       const span=reqDays.length===1?reqDays[0]:`${reqDays[0]} – ${reqDays[reqDays.length-1]}`;
       try{await notify("timeoff",`${TIME_OFF[req.type].label} request — ${user.name}`,`${user.name} requested ${TIME_OFF[req.type].label} for ${span} (${reqDays.length} day${reqDays.length===1?"":"s"} × ${hrs} hrs)${req.note.trim()?": "+req.note.trim():""}. Approve or deny on the Time Cards tab.`,{to:await pmsForDivision(division),except:user.name});}catch{}
       setShowReq(false);setReq({type:"pto",from:"",to:"",hours:"8",note:""});
-      if(reqDays[0]>=from&&reqDays[0]<=to)await load();else alert("Request sent to your PM. It will show on that week once it's approved.");
+      await Promise.all([load(),loadPortal()]);
     }catch(e){setErr(e.message);}
     setBusy(false);
   }
   async function cancelRequest(cardId){
     if(!window.confirm("Cancel this time off request?"))return;
-    setBusy(true);try{await API.timeCards.remove(cardId);await load();}catch(e){setErr(e.message);}setBusy(false);
+    setBusy(true);try{await API.timeCards.remove(cardId);await Promise.all([load(),loadPortal()]);}catch(e){setErr(e.message);}setBusy(false);
   }
 
   const unlimited=user.role==="admin"||user.role==="pm";
@@ -1554,12 +1614,12 @@ function MyHoursScreen({user,onBack}){
 
   return(
     <div style={{background:T.bg,minHeight:"100vh",fontFamily:"inherit",color:T.text}}>
-      <TopBar title="⏱️ My Hours" sub={user.name} onBack={onBack}/>
+      <TopBar title="👤 My Portal" sub={user.name} onBack={onBack} right={onJobs?<button onClick={onJobs} style={{...ghostBtn,padding:"7px 12px",fontSize:12}}>Jobs →</button>:null}/>
       <div style={{padding:"14px 16px 60px"}}>
         {err&&<div onClick={()=>setErr("")} style={{background:T.redLow,border:`1px solid ${T.red}40`,borderRadius:10,padding:"10px 14px",marginBottom:12,fontSize:12,color:T.red,cursor:"pointer"}}>{err} ✕</div>}
 
         {/* On the clock */}
-        {punch&&<div style={{...cardS,marginBottom:14,borderLeft:`3px solid ${T.green}`,background:T.greenLow}}>
+        {FIELD_CLOCK_ENABLED&&punch&&<div style={{...cardS,marginBottom:14,borderLeft:`3px solid ${T.green}`,background:T.greenLow}}>
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
             <div style={{minWidth:0}}>
               <div style={{fontSize:11,fontWeight:700,color:T.green,textTransform:"uppercase",letterSpacing:"1px"}}>● On the clock</div>
@@ -1593,15 +1653,84 @@ function MyHoursScreen({user,onBack}){
 
         {/* Tabs */}
         <div style={{display:"flex",background:T.surface,borderRadius:12,padding:4,marginBottom:14,gap:4}}>
-          {[["hours","⏱️ Hours"],["submitted","📋 My Submissions"],["certs","🎓 Certifications"]].map(([id,l])=>(
+          {[["cards","⏱️ Hours"],["timeoff","🌴 Time Off"],["certs","📁 Docs"],["training","🎓"],["alerts",`🔔${notifs.filter(n=>!n.read).length?" "+notifs.filter(n=>!n.read).length:""}`],["profile","👤"]].map(([id,l])=>(
             <button key={id} onClick={()=>setTab(id)}
-              style={{flex:1,padding:"9px 6px",background:tab===id?T.orange:"transparent",
+              style={{flex:["alerts","profile","training"].includes(id)?0.55:1,padding:"9px 3px",background:tab===id?T.orange:"transparent",
                 color:tab===id?"#000":T.muted,border:"none",borderRadius:9,fontSize:11.5,fontWeight:700,
                 cursor:"pointer",fontFamily:"inherit",whiteSpace:"nowrap"}}>{l}</button>
           ))}
         </div>
 
-        {tab==="hours"&&<>
+        {tab==="timeoff"&&<>
+          {myBal&&(myBal.pto_hours!=null||myBal.vacation_hours!=null)
+            ?<div style={{...cardS,marginBottom:12,borderLeft:`3px solid ${T.teal}`}}>
+              <div style={{fontSize:10,color:T.muted,textTransform:"uppercase",letterSpacing:"0.8px",marginBottom:8}}>{yr} balances</div>
+              {[["pto","🏖 PTO"],["vacation","🌴 Vacation"]].map(([k,l])=>{const a=myBal[k+"_hours"];if(a==null)return null;const used=k==="pto"?myBal.ptoUsed:myBal.vacationUsed;const pend=k==="pto"?myBal.ptoPending:myBal.vacationPending;const left=Math.max(0,(parseFloat(a)||0)-used);const pct=Math.min(100,(used/(parseFloat(a)||1))*100);return(
+                <div key={k} style={{marginBottom:10}}>
+                  <div style={{display:"flex",justifyContent:"space-between",fontSize:12.5}}><span style={{color:T.text,fontWeight:700}}>{l}</span><span><b style={{color:left<=8?T.yellow:T.teal}}>{fmtH(left)}h left</b> <span style={{color:T.muted}}>· {fmtH(used)} used of {fmtH(a)}{pend?` · ${fmtH(pend)} requested`:""}</span></span></div>
+                  <div style={{height:6,background:T.border,borderRadius:3,marginTop:5,overflow:"hidden"}}><div style={{width:pct+"%",height:6,background:T.teal}}/></div>
+                </div>);})}
+            </div>
+            :<div style={{...cardS,marginBottom:12,fontSize:12,color:T.muted}}>Your PTO / vacation allowance for {yr} hasn't been set yet — ask your PM.</div>}
+          {!showReq&&<button onClick={()=>setShowReq(true)} style={{...primBtn,borderRadius:12,background:T.teal,color:"#000",marginBottom:12}}>🌴 Request Time Off</button>}
+          {showReq&&<div style={{...cardS,marginBottom:12,borderLeft:`3px solid ${T.teal}`}}>
+            <div style={{fontSize:13,fontWeight:800,color:T.teal,marginBottom:10}}>🌴 Request Time Off</div>
+            <div style={{display:"flex",gap:8,marginBottom:10}}>
+              {Object.entries(TIME_OFF).map(([k,m])=><button key={k} onClick={()=>setReq(r=>({...r,type:k}))} style={{flex:1,padding:"10px",borderRadius:12,border:`2px solid ${req.type===k?T.teal:T.border}`,background:req.type===k?T.teal+"18":T.surface,color:req.type===k?T.teal:T.sub,fontFamily:"inherit",fontWeight:800,fontSize:13,cursor:"pointer"}}>{m.icon} {m.label}</button>)}
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 80px",gap:8,marginBottom:6}}>
+              <div><label style={lbl}>From *</label><input type="date" value={req.from} onChange={e=>setReq(r=>({...r,from:e.target.value}))} style={inp}/></div>
+              <div><label style={lbl}>To</label><input type="date" value={req.to} min={req.from} onChange={e=>setReq(r=>({...r,to:e.target.value}))} style={inp}/></div>
+              <div><label style={lbl}>Hrs/day</label><input type="number" step="0.5" value={req.hours} onChange={e=>setReq(r=>({...r,hours:e.target.value}))} style={{...inp,textAlign:"center",fontWeight:800}}/></div>
+            </div>
+            <div style={{fontSize:11,color:T.muted,marginBottom:10}}>{reqDays.length?`${reqDays.length} day${reqDays.length===1?"":"s"} (weekends skipped) · ${(reqDays.length*(parseFloat(req.hours)||0)).toFixed(1)} hrs`:"Pick your dates."}
+              {(()=>{const left=balLeft(myBal,req.type);if(left==null||!reqDays.length)return null;const need=reqDays.length*(parseFloat(req.hours)||0);const after=left-(myBal?(req.type==="pto"?myBal.ptoPending:myBal.vacationPending):0)-need;return <span style={{color:after<0?T.red:T.teal,marginLeft:6}}>· {fmtH(left)}h {TIME_OFF[req.type].label} left{after<0?` — this request is ${fmtH(-after)}h over`:` → ${fmtH(after)}h after`}</span>;})()}</div>
+            <div style={{marginBottom:10}}><label style={lbl}>Note (optional)</label><input value={req.note} onChange={e=>setReq(r=>({...r,note:e.target.value}))} placeholder="e.g. doctor's appointment, family trip" style={inp}/></div>
+            <div style={{display:"flex",gap:8}}>
+              <button onClick={submitRequest} disabled={busy} style={{...primBtn,flex:2,borderRadius:10,background:T.teal,color:"#000"}}>{busy?"Sending…":"Send request"}</button>
+              <button onClick={()=>setShowReq(false)} style={{...ghostBtn,flex:1,textAlign:"center"}}>Cancel</button>
+            </div>
+          </div>}
+          {/* My requests & days this year */}
+          {(()=>{
+            const groups={};myTimeOff.forEach(c=>{const k=`${c.source}|${c.status||"pending"}|${String(c.notes||"").split(" · ").slice(2).join(" · ")}|${c.date.slice(0,7)}`;(groups[k]=groups[k]||[]).push(c);});
+            const rows=Object.values(groups).map(g=>g.sort((a,b)=>a.date.localeCompare(b.date))).sort((a,b)=>b[0].date.localeCompare(a[0].date));
+            if(!rows.length)return <div style={{textAlign:"center",padding:"24px 0",color:T.muted,fontSize:12}}>No time off this year yet.</div>;
+            const upcoming=rows.filter(g=>g[0].date>=todayIso&&(g[0].status||"pending")==="approved");
+            return(<>
+              {upcoming.length>0&&<div style={{fontSize:11,fontWeight:700,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",margin:"4px 0 6px"}}>Upcoming</div>}
+              {rows.map((g,i)=>{const c=g[0];const st=c.status||"pending";const isHol=c.source==="holiday";const label=isHol?`🎉 ${String(c.notes||"").replace(/^Holiday\s*[—-]\s*/,"").split(" · ")[0]}`:timeOffLabel(c);const hrs=g.reduce((s,x)=>s+(parseFloat(x.total_hours)||0),0);const note=String(c.notes||"").split(" · ").slice(2).join(" · ");return(
+                <div key={i} style={{...cardS,marginBottom:8,borderLeft:`3px solid ${st==="approved"?T.green:T.yellow}`,display:"flex",justifyContent:"space-between",alignItems:"center",gap:10}}>
+                  <div style={{minWidth:0}}>
+                    <div style={{fontSize:13,fontWeight:800,color:isHol?T.purple:T.teal}}>{label} <span style={{color:T.muted,fontWeight:500,fontSize:12}}>· {g.length===1?c.date:`${c.date} – ${g[g.length-1].date}`}</span></div>
+                    <div style={{fontSize:11,color:T.muted}}>{g.length} day{g.length===1?"":"s"} · {h1(hrs)} hrs{note?` · ${note}`:""}</div>
+                  </div>
+                  <div style={{textAlign:"right",flexShrink:0}}>
+                    <span style={{...pill(st==="approved"?T.green:T.yellow),fontSize:10}}>{st==="approved"?"✓ approved":"requested"}</span>
+                    {st==="pending"&&!isHol&&<div><button onClick={async()=>{if(!window.confirm("Cancel this request?"))return;setBusy(true);try{for(const x of g)await API.timeCards.remove(x.id);await Promise.all([load(),loadPortal()]);}catch(e){setErr(e.message);}setBusy(false);}} style={{marginTop:4,background:"none",border:`1px solid ${T.red}40`,borderRadius:6,padding:"2px 8px",color:T.red,fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>cancel</button></div>}
+                  </div>
+                </div>);})}
+            </>);
+          })()}
+        </>}
+
+        {tab==="alerts"&&<>
+          {notifs.length===0&&<div style={{textAlign:"center",padding:"30px 0",color:T.muted,fontSize:12}}>No alerts.</div>}
+          {notifs.some(n=>!n.read)&&<button onClick={markAllRead} style={{...ghostBtn,width:"100%",textAlign:"center",fontSize:12,marginBottom:10}}>Mark all read</button>}
+          {notifs.map(n=>(<div key={n.id} onClick={()=>!n.read&&markRead(n)} style={{...cardS,marginBottom:8,borderLeft:`3px solid ${n.read?T.border:T.blue}`,opacity:n.read?0.7:1,cursor:n.read?"default":"pointer"}}>
+            <div style={{fontSize:13,fontWeight:n.read?600:800,color:T.text}}>{n.title}</div>
+            {n.body&&<div style={{fontSize:12,color:T.sub,marginTop:3,lineHeight:1.5}}>{n.body}</div>}
+            <div style={{fontSize:10.5,color:T.muted,marginTop:4}}>{new Date(n.created_at).toLocaleString()}</div>
+          </div>))}
+        </>}
+
+        {tab==="cards"&&<>
+          {(reports.length>0||tickets.length>0)&&<div style={{...cardS,marginBottom:12}}>
+            <div style={{fontSize:12,fontWeight:800,color:T.text,marginBottom:8}}>📋 My recent submissions</div>
+            {[...reports.slice(0,4).map(r=>({k:"r"+r.id,label:`Daily #${r.report_no||"—"} · ${r.projects?.name||""}`,date:r.date,status:r.status})),...tickets.slice(0,3).map(t=>({k:"t"+t.id,label:`T&M ${t.ticket_no||""} · ${t.projects?.name||""}`,date:t.ticket_date,status:t.status}))].sort((a,b)=>(b.date||"").localeCompare(a.date||"")).slice(0,6).map(x=>{const c={submitted:T.yellow,approved:T.green,flagged:T.red,signed:T.green,draft:T.muted}[x.status]||T.muted;return(
+              <div key={x.k} style={{display:"flex",justifyContent:"space-between",fontSize:12,padding:"5px 0",borderBottom:`1px solid ${T.border}`}}><span style={{color:T.sub,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{x.label}</span><span style={{color:c,fontSize:10,fontWeight:800,textTransform:"uppercase",flexShrink:0,marginLeft:8}}>{x.date?.slice(5)} · {x.status}</span></div>);})}
+          </div>}
+          <div style={{display:"flex",justifyContent:"flex-end",marginBottom:8}}><button onClick={printMyCard} disabled={printing} style={{...ghostBtn,padding:"7px 12px",fontSize:12}}>{printing?"Preparing…":"🖨️ Print this week's time card"}</button></div>
           {/* Week picker */}
           <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:12,gap:10}}>
             <button onClick={()=>canGoBack&&setWeekStart(addDays(weekStart,-7))} disabled={!canGoBack}
@@ -1620,31 +1749,6 @@ function MyHoursScreen({user,onBack}){
 
           {!canGoBack&&!unlimited&&<div style={{fontSize:11,color:T.muted,textAlign:"center",marginBottom:12,lineHeight:1.5}}>
             You can look back {WEEKS_BACK_CREW} weeks. For anything older, ask your PM.
-          </div>}
-
-          {myBal&&(myBal.pto_hours!=null||myBal.vacation_hours!=null||myBal.ptoUsed||myBal.vacationUsed)&&<div style={{...cardS,marginBottom:12,borderLeft:`3px solid ${T.teal}`,display:"flex",gap:16,flexWrap:"wrap",fontSize:12.5,alignItems:"center"}}>
-            <span style={{fontSize:10,letterSpacing:"1px",textTransform:"uppercase",color:T.muted,fontWeight:800}}>{new Date().getFullYear()} time off</span>
-            <BalanceLine b={myBal} type="pto" compact/><BalanceLine b={myBal} type="vacation" compact/>
-          </div>}
-          {!showReq&&<button onClick={()=>setShowReq(true)} style={{...ghostBtn,width:"100%",textAlign:"center",fontSize:12.5,color:T.teal,borderColor:T.teal+"60",marginBottom:12}}>🌴 Request Time Off (PTO / Vacation)</button>}
-          {showReq&&<div style={{...cardS,marginBottom:12,borderLeft:`3px solid ${T.teal}`}}>
-            <div style={{fontSize:13,fontWeight:800,color:T.teal,marginBottom:10}}>🌴 Request Time Off</div>
-            <div style={{display:"flex",gap:8,marginBottom:10}}>
-              {Object.entries(TIME_OFF).map(([k,m])=><button key={k} onClick={()=>setReq(r=>({...r,type:k}))} style={{flex:1,padding:"10px",borderRadius:12,border:`2px solid ${req.type===k?T.teal:T.border}`,background:req.type===k?T.teal+"18":T.surface,color:req.type===k?T.teal:T.sub,fontFamily:"inherit",fontWeight:800,fontSize:13,cursor:"pointer"}}>{m.icon} {m.label}</button>)}
-            </div>
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 80px",gap:8,marginBottom:6}}>
-              <div><label style={lbl}>From *</label><input type="date" value={req.from} onChange={e=>setReq(r=>({...r,from:e.target.value}))} style={inp}/></div>
-              <div><label style={lbl}>To</label><input type="date" value={req.to} min={req.from} onChange={e=>setReq(r=>({...r,to:e.target.value}))} style={inp}/></div>
-              <div><label style={lbl}>Hrs/day</label><input type="number" step="0.5" value={req.hours} onChange={e=>setReq(r=>({...r,hours:e.target.value}))} style={{...inp,textAlign:"center",fontWeight:800}}/></div>
-            </div>
-            <div style={{fontSize:11,color:T.muted,marginBottom:10}}>{reqDays.length?`${reqDays.length} day${reqDays.length===1?"":"s"} (weekends skipped) · ${(reqDays.length*(parseFloat(req.hours)||0)).toFixed(1)} hrs`:"Pick your dates."}
-              {(()=>{const left=balLeft(myBal,req.type);if(left==null||!reqDays.length)return null;const need=reqDays.length*(parseFloat(req.hours)||0);const after=left-(myBal?(req.type==="pto"?myBal.ptoPending:myBal.vacationPending):0)-need;return <span style={{color:after<0?T.red:T.teal,marginLeft:6}}>· {fmtH(left)}h {TIME_OFF[req.type].label} left{after<0?` — this request is ${fmtH(-after)}h over`:` → ${fmtH(after)}h after`}</span>;})()}</div>
-            <div style={{marginBottom:10}}><label style={lbl}>Note (optional)</label><input value={req.note} onChange={e=>setReq(r=>({...r,note:e.target.value}))} placeholder="e.g. doctor's appointment, family trip" style={inp}/></div>
-            <div style={{fontSize:11,color:T.muted,marginBottom:10}}>Your PM gets an alert and approves or denies it. Until then it shows on your card as "requested".</div>
-            <div style={{display:"flex",gap:8}}>
-              <button onClick={submitRequest} disabled={busy} style={{...primBtn,flex:2,borderRadius:10,background:T.teal,color:"#000"}}>{busy?"Sending…":"Send request"}</button>
-              <button onClick={()=>setShowReq(false)} style={{...ghostBtn,flex:1,textAlign:"center"}}>Cancel</button>
-            </div>
           </div>}
 
           {loading&&<Spinner/>}
@@ -1760,51 +1864,23 @@ function MyHoursScreen({user,onBack}){
           </>}
         </>}
 
-        {tab==="submitted"&&<>
-          <div style={{fontSize:11,fontWeight:700,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",marginBottom:8}}>
-            My Daily Reports
-          </div>
-          {reports.length===0&&<div style={{...cardS,textAlign:"center",padding:"22px",color:T.muted,fontSize:12,marginBottom:14}}>
-            You haven't submitted any daily reports.
-          </div>}
-          {reports.map(r=>{
-            const c={submitted:T.yellow,approved:T.green,flagged:T.red,signed:T.green,draft:T.muted}[r.status]||T.muted;
-            return(
-              <div key={r.id} style={{...cardS,marginBottom:7,padding:"10px 13px",borderLeft:`3px solid ${c}`,
-                display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-                <div>
-                  <div style={{fontSize:12.5,fontWeight:700,color:T.orange}}>{r.projects?.name||"—"}</div>
-                  <div style={{fontSize:11,color:T.muted}}>{r.date}{r.report_no?` · #${r.report_no}`:""}</div>
-                </div>
-                <span style={pill(c)}>{stLabel(r.status)}</span>
-              </div>
-            );
-          })}
-
-          <div style={{fontSize:11,fontWeight:700,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",margin:"16px 0 8px"}}>
-            My T&M Tickets
-          </div>
-          {tickets.length===0&&<div style={{...cardS,textAlign:"center",padding:"22px",color:T.muted,fontSize:12}}>
-            You haven't submitted any T&M tickets.
-          </div>}
-          {tickets.map(t=>{
-            const c={submitted:T.yellow,approved:T.green,draft:T.muted}[t.status]||T.muted;
-            return(
-              <div key={t.id} style={{...cardS,marginBottom:7,padding:"10px 13px",borderLeft:`3px solid ${c}`,
-                display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-                <div>
-                  <div style={{fontSize:12.5,fontWeight:700,color:T.orange}}>{t.projects?.name||"—"}</div>
-                  <div style={{fontSize:11,color:T.muted}}>
-                    {t.ticket_date}{t.ticket_no?` · #${t.ticket_no}`:""}{t.client_signature?" · ✍️ signed":""}
-                  </div>
-                </div>
-                <span style={pill(c)}>{stLabel(t.status)}</span>
-              </div>
-            );
-          })}
-        </>}
-
         {tab==="certs"&&<>
+          <div style={{...cardS,marginBottom:12,borderLeft:`3px solid ${T.blue}`}}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8,gap:8,flexWrap:"wrap"}}>
+              <div style={{fontSize:13,fontWeight:800,color:T.text}}>📁 My documents</div>
+              {!docsMissing&&<div style={{display:"flex",gap:6,alignItems:"center"}}>
+                <select value={docKind} onChange={e=>setDocKind(e.target.value)} style={{...inpSel,padding:"6px 8px",fontSize:11.5,width:"auto"}}>{["Certification card","License","Safety card","Tax form","Other"].map(k=><option key={k}>{k}</option>)}</select>
+                <label style={{...ghostBtn,padding:"6px 10px",fontSize:11.5,cursor:docUp?"wait":"pointer",color:T.blue,borderColor:T.blue+"60"}}>{docUp?"Uploading…":"📎 Upload"}<input type="file" accept="image/*,.pdf" capture="environment" onChange={e=>uploadDoc(e.target.files?.[0])} disabled={docUp} style={{display:"none"}}/></label>
+              </div>}
+            </div>
+            {docsMissing&&<div style={{fontSize:12,color:T.muted}}>Document uploads aren't set up yet — ask the admin to run <code>employee_portal_migration.sql</code>.</div>}
+            {!docsMissing&&docs.length===0&&<div style={{fontSize:12,color:T.muted}}>Nothing on file yet. Snap a photo of your cert cards or licenses so your PM has them.</div>}
+            {docs.map(d=>(<div key={d.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,padding:"7px 0",borderTop:`1px solid ${T.border}`,fontSize:12.5}}>
+              <a href={d.file_url} target="_blank" rel="noreferrer" style={{color:T.blue,textDecoration:"none",minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{/\.(png|jpe?g|webp|gif)(\?|$)/i.test(d.file_url)?"🖼️":"📄"} {d.file_name}</a>
+              <span style={{fontSize:10.5,color:T.muted,flexShrink:0}}>{d.kind} · {new Date(d.created_at).toLocaleDateString()}{d.uploaded_by&&d.uploaded_by!==user.name?` · from ${d.uploaded_by}`:""}{d.uploaded_by===user.name&&<button onClick={()=>deleteDoc(d)} style={{marginLeft:6,background:"none",border:"none",color:T.red,cursor:"pointer",fontSize:12}}>🗑</button>}</span>
+            </div>))}
+          </div>
+          <div style={{fontSize:11,fontWeight:700,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",margin:"4px 0 8px"}}>Certifications</div>
           {!crew&&<div style={{...cardS,textAlign:"center",padding:"26px 16px",color:T.muted}}>
             <div style={{fontSize:30,marginBottom:8}}>🎓</div>
             <div style={{fontSize:13,fontWeight:700,color:T.sub}}>No crew record</div>
@@ -1840,6 +1916,42 @@ function MyHoursScreen({user,onBack}){
             {crew.phone?`${crew.classification?" · ":""}${crew.phone}`:""}
             <div style={{marginTop:6}}>Something wrong here? Ask your PM to update the crew directory.</div>
           </div>}
+        </>}
+
+        {tab==="training"&&<MyTrainingScreen user={user} embedded/>}
+
+        {tab==="profile"&&<>
+          <div style={{...cardS,marginBottom:12}}>
+            <div style={{fontSize:13,fontWeight:800,color:T.text,marginBottom:10}}>👤 {user.name}</div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:10,fontSize:12.5}}>
+              <div><div style={lbl}>Classification</div><div style={{color:T.sub}}>{crew?.classification||user.classification||"—"}</div></div>
+              <div><div style={lbl}>Division</div><div style={{color:T.sub}}>{crew?.division||user.division||"—"}</div></div>
+            </div>
+            {!crew&&<div style={{fontSize:12,color:T.muted}}>Ask your PM to add you to the crew directory to edit your contact details.</div>}
+            {crew&&prof&&<>
+              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}}>
+                <div><label style={lbl}>Phone</label><input value={prof.phone} onChange={e=>setProf(x=>({...x,phone:e.target.value}))} style={inp}/></div>
+                <div><label style={lbl}>Email</label><input value={prof.email} onChange={e=>setProf(x=>({...x,email:e.target.value}))} style={inp}/></div>
+              </div>
+              <div style={{fontSize:11,fontWeight:700,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",margin:"8px 0 6px"}}>Emergency contact</div>
+              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,marginBottom:10}}>
+                <div><label style={lbl}>Name</label><input value={prof.emergency_name} onChange={e=>setProf(x=>({...x,emergency_name:e.target.value}))} style={inp}/></div>
+                <div><label style={lbl}>Phone</label><input value={prof.emergency_phone} onChange={e=>setProf(x=>({...x,emergency_phone:e.target.value}))} style={inp}/></div>
+                <div><label style={lbl}>Relation</label><input value={prof.emergency_relation} onChange={e=>setProf(x=>({...x,emergency_relation:e.target.value}))} placeholder="spouse, parent…" style={inp}/></div>
+              </div>
+              <button onClick={saveProfile} disabled={profSaving} style={{...primBtn,borderRadius:10}}>{profSaving?"Saving…":"Save"}</button>
+            </>}
+          </div>
+          <div style={{...cardS,marginBottom:12}}>
+            <div style={{fontSize:13,fontWeight:800,color:T.text,marginBottom:10}}>🔒 Change my PIN</div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,marginBottom:10}}>
+              <div><label style={lbl}>Current</label><input type="password" inputMode="numeric" value={pinF.old} onChange={e=>setPinF(x=>({...x,old:e.target.value}))} style={inp}/></div>
+              <div><label style={lbl}>New</label><input type="password" inputMode="numeric" value={pinF.n1} onChange={e=>setPinF(x=>({...x,n1:e.target.value}))} style={inp}/></div>
+              <div><label style={lbl}>Again</label><input type="password" inputMode="numeric" value={pinF.n2} onChange={e=>setPinF(x=>({...x,n2:e.target.value}))} style={inp}/></div>
+            </div>
+            <button onClick={changePin} disabled={pinBusy} style={{...ghostBtn,width:"100%",textAlign:"center",fontSize:12.5}}>{pinBusy?"…":"Change PIN"}</button>
+          </div>
+          <div style={{fontSize:11,color:T.muted,textAlign:"center"}}>Name, classification and division are set by your PM in the crew directory.</div>
         </>}
       </div>
     </div>
@@ -3036,8 +3148,8 @@ function DivisionScreen({user,projects,onSelect,onLogout,onCrew,onDash,onTimeCar
           display:"flex",justifyContent:"space-between",alignItems:"center",
           cursor:"pointer",fontFamily:"inherit"}}>
           <div style={{textAlign:"left"}}>
-            <div style={{fontSize:15,fontWeight:800,color:T.blue}}>⏱️ My Hours</div>
-            <div style={{fontSize:11.5,color:T.muted,marginTop:2}}>This week's time, past weeks, and your certifications</div>
+            <div style={{fontSize:15,fontWeight:800,color:T.blue}}>👤 My Portal</div>
+            <div style={{fontSize:11.5,color:T.muted,marginTop:2}}>Today, my hours, time off, alerts, certifications</div>
           </div>
           <span style={{color:T.blue,fontSize:18,flexShrink:0}}>→</span>
         </button>
@@ -4406,6 +4518,8 @@ async function createTimeOffCards({names,type,days,hours,status,user,note,divisi
   }
   return made;
 }
+// Crew (anyone without PM-dashboard rights) land on My Portal; PMs/admins/accounting on the division list.
+const landsOnPortal=(u)=>!!u&&!(u.role==="admin"||u.role==="pm"||can(u,"view_dashboard")||can(u,"ap_enter")||can(u,"ap_process"));
 async function tcCreate(body){
   try{return await API.timeCards.create(tcStrip(body));}
   catch(e){if(tcColErr(e))TC_NO_SOURCE_COL=true;else if(tcRigErr(e))TC_NO_RIG_COL=true;else throw e;return API.timeCards.create(tcStrip(body));}
@@ -18547,7 +18661,7 @@ function MfgTimeTab({job,parts,user,onErr}){
 
   return(
     <div>
-      <MfgClockCard job={job} parts={parts} user={user} onChange={load}/>
+      {FIELD_CLOCK_ENABLED&&<MfgClockCard job={job} parts={parts} user={user} onChange={load}/>}
 
       {loading&&<Spinner/>}
 
@@ -20645,7 +20759,7 @@ function AppInner(){
     (async()=>{
       const p=await restoreSession();
       if(cancelled)return;
-      if(p){setAuditUser(p.name);setUser(p);refreshRoster();}
+      if(p){setAuditUser(p.name);setUser(p);if(landsOnPortal(p)&&!new URLSearchParams(window.location.search).toString())setScreen("myHours");refreshRoster();}
       setRestoring(false);
     })();
     return()=>{cancelled=true;};
@@ -20808,6 +20922,7 @@ function AppInner(){
 
   function handleLogin(profile,token){
     saveSession(token);setAuditUser(profile.name);setUser(profile);
+    if(landsOnPortal(profile))setScreen("myHours");
     refreshRoster();   // pick up anyone added to the crew directory
   }
   async function handleLogout(){
@@ -20860,7 +20975,7 @@ function AppInner(){
         <AccountingScreen user={user} projects={projects} onBack={()=>setScreen("division")}/>
       )}
       {user&&screen==="myHours"&&(
-        <MyHoursScreen user={user} onBack={()=>setScreen("division")}/>
+        <MyHoursScreen user={user} onBack={()=>setScreen("division")} onJobs={()=>setScreen("division")}/>
       )}
       {user&&screen==="training"&&isTrainingManager(user)&&(
         <TrainingScreen user={user} onBack={()=>setScreen("division")}/>
@@ -21029,7 +21144,7 @@ function MyTrainingButton({user,onOpen}){
 }
 
 /* ── My Training (the trainee's list) ── */
-function MyTrainingScreen({user,onBack}){
+function MyTrainingScreen({user,onBack,embedded}){
   const [items,setItems]=useState(null);
   const [err,setErr]=useState("");
   const [open,setOpen]=useState(null); // {id, mode:'watch'|'quiz'}
@@ -21056,9 +21171,9 @@ function MyTrainingScreen({user,onBack}){
   const openRow=(r)=>setOpen({id:r.video.id,mode:r.st==="quiz"?"quiz":"watch"});
 
   return(
-    <div style={{background:T.bg,minHeight:"100vh",fontFamily:"inherit",color:T.text}}>
-      <TopBar title="🎓 My Training" sub="Videos your PM assigned to you" onBack={onBack}/>
-      <div style={{padding:"16px 16px 80px"}}>
+    <div style={embedded?{}:{background:T.bg,minHeight:"100vh",fontFamily:"inherit",color:T.text}}>
+      {!embedded&&<TopBar title="🎓 My Training" sub="Videos your PM assigned to you" onBack={onBack}/>}
+      <div style={embedded?{}:{padding:"16px 16px 80px"}}>
         <ErrBanner msg={err} onDismiss={()=>setErr("")}/>
         {items===null?<Spinner/>:total===0?(
           <div style={{...cardS,color:T.muted,fontSize:14}}>No training is assigned to you right now. It will show up here when your PM assigns it.</div>
