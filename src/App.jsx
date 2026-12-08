@@ -1681,7 +1681,7 @@ function MyHoursScreen({user,onBack,onJobs}){
             const groups={};myTimeOff.forEach(c=>{const k=`${c.source}|${c.status||"pending"}|${String(c.notes||"").split(" · ").slice(2).join(" · ")}|${c.date.slice(0,7)}`;(groups[k]=groups[k]||[]).push(c);});
             const rows=Object.values(groups).map(g=>g.sort((a,b)=>a.date.localeCompare(b.date))).sort((a,b)=>b[0].date.localeCompare(a[0].date));
             if(!rows.length)return <div style={{textAlign:"center",padding:"24px 0",color:T.muted,fontSize:12}}>No time off this year yet.</div>;
-            const upcoming=rows.filter(g=>g[0].date>=todayIso&&(g[0].status||"pending")==="approved");
+            const upcoming=rows.filter(g=>g[0].date>=today()&&(g[0].status||"pending")==="approved");
             return(<>
               {upcoming.length>0&&<div style={{fontSize:11,fontWeight:700,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",margin:"4px 0 6px"}}>Upcoming</div>}
               {rows.map((g,i)=>{const c=g[0];const st=c.status||"pending";const isHol=c.source==="holiday";const label=isHol?`🎉 ${String(c.notes||"").replace(/^Holiday\s*[—-]\s*/,"").split(" · ")[0]}`:timeOffLabel(c);const hrs=g.reduce((s,x)=>s+(parseFloat(x.total_hours)||0),0);const note=String(c.notes||"").split(" · ").slice(2).join(" · ");return(
