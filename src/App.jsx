@@ -1638,7 +1638,7 @@ function MyHoursScreen({user,onBack,onJobs}){
 
         {/* Tabs */}
         <div style={{display:"flex",background:T.surface,borderRadius:12,padding:4,marginBottom:14,gap:4}}>
-          {[["cards","⏱️ Hours"],["timeoff","🌴 Time Off"],["certs","📁 Docs"],["training","🎓"],["alerts",`🔔${notifs.filter(n=>!n.read).length?" "+notifs.filter(n=>!n.read).length:""}`],["profile","👤"]].map(([id,l])=>(
+          {[["cards","⏱️ Hours"],...(TIMEOFF_SELF_REQUEST?[["timeoff","🌴 Time Off"]]:[]),["certs","📁 Docs"],["training","🎓"],["alerts",`🔔${notifs.filter(n=>!n.read).length?" "+notifs.filter(n=>!n.read).length:""}`],["profile","👤"]].map(([id,l])=>(
             <button key={id} onClick={()=>setTab(id)}
               style={{flex:["alerts","profile","training"].includes(id)?0.55:1,padding:"9px 3px",background:tab===id?T.orange:"transparent",
                 color:tab===id?"#000":T.muted,border:"none",borderRadius:9,fontSize:11.5,fontWeight:700,
@@ -1646,7 +1646,7 @@ function MyHoursScreen({user,onBack,onJobs}){
           ))}
         </div>
 
-        {tab==="timeoff"&&<>
+        {TIMEOFF_SELF_REQUEST&&tab==="timeoff"&&<>
           {myBal&&(myBal.pto_hours!=null||myBal.vacation_hours!=null)
             ?<div style={{...cardS,marginBottom:12,borderLeft:`3px solid ${T.teal}`}}>
               <div style={{fontSize:10,color:T.muted,textTransform:"uppercase",letterSpacing:"0.8px",marginBottom:8}}>{yr} balances</div>
