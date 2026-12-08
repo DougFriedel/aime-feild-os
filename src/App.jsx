@@ -18,25 +18,7 @@ class ErrorBoundary extends React.Component {
   render(){
     if(this.state.error){
       return(
-        <div style={{background:"#0D0D0F",minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",fontFamily:"system-ui,sans-serif",padding:20}}>-- Broadcast banner messages (Admin → 📢 Broadcast). Run once in the Supabase SQL editor.
-create table if not exists app_announcements (
-  id          uuid primary key default gen_random_uuid(),
-  message     text not null,
-  level       text not null default 'info',      -- info | warning | urgent
-  show_refresh boolean not null default false,   -- shows a "Refresh now" button
-  active      boolean not null default true,
-  expires_at  timestamptz,
-  created_by  text,
-  created_at  timestamptz not null default now(),
-  ended_by    text,
-  ended_at    timestamptz
-);
-create index if not exists app_announcements_active_idx on app_announcements(active, created_at desc);
-alter table app_announcements enable row level security;
-drop policy if exists app_announcements_all on app_announcements;
-create policy app_announcements_all on app_announcements for all using (true) with check (true);
-grant select, insert, update, delete on app_announcements to anon, authenticated;
-notify pgrst, 'reload schema';
+        <div style={{background:"#0D0D0F",minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",fontFamily:"system-ui,sans-serif",padding:20}}>
           <div style={{background:"#1A1A20",border:"1px solid #EF4444",borderRadius:16,padding:24,maxWidth:480,width:"100%"}}>
             <div style={{fontSize:24,marginBottom:8}}>⚠️</div>
             <div style={{fontSize:16,fontWeight:700,color:"#FC8181",marginBottom:8}}>App Error</div>
@@ -2819,7 +2801,7 @@ function AdminScreen({user,projects,onBack}){
   const [tab,setTab]=useState(can(user,"manage_users")?"users":"reports");
   const [building,setBuilding]=useState(null);   // "daily" | "tm"
   const [activeReport,setActiveReport]=useState(null);const [activeProject,setActiveProject]=useState(null);
-  const tabs=[...(can(user,"manage_users")?[["users","👤 Users"]]:[]),...(can(user,"custom_reports")?[["reports","📄 Report Builder"]]:[]),...(can(user,"view_dashboard")?[["activity","🕓 Activity"]]:[])];
+  const tabs=[...(can(user,"manage_users")?[["users","👤 Users"]]:[]),...(can(user,"custom_reports")?[["reports","📄 Report Builder"]]:[]),...(can(user,"view_dashboard")?[["activity","🕓 Activity"]]:[]),...(user.role==="admin"?[["broadcast","📢 Broadcast"]]:[])];
   if(activeReport&&activeProject)return <ReportDetail report={activeReport} project={activeProject} user={user} viewOnly onBack={()=>{setActiveReport(null);setActiveProject(null);}}/>;
   if(building==="daily")return <ReportBuilder projects={projects} user={user} onBack={()=>setBuilding(null)} onOpenReport={(r,pr)=>{setActiveReport(r);setActiveProject(pr);}}/>;
   if(building==="tm")return <TMReportBuilder projects={projects} user={user} onBack={()=>setBuilding(null)} onOpenTicket={()=>{}}/>;
@@ -2838,6 +2820,7 @@ function AdminScreen({user,projects,onBack}){
         </div>
       </div>}
       {tab==="activity"&&<ActivityScreen user={user} embedded onBack={onBack}/>}
+      {tab==="broadcast"&&user.role==="admin"&&<BroadcastAdmin user={user}/>}
     </div>);
 }
 function ActivityScreen({user,onBack,embedded}){
@@ -3002,6 +2985,7 @@ function ActivityScreen({user,onBack,embedded}){
    Admins see a banner on the home screen naming any that are missing, so the
    app can't silently run ahead of the database again. */
 const REQUIRED_MIGRATIONS=[
+  {table:"app_announcements",col:"show_refresh",file:"app_announcements_migration.sql",why:"broadcast banner messages"},
   {table:"time_cards",col:"source_id",file:"time_cards_follow_report_migration.sql",why:"daily report / T&M hours onto time cards"},
   {table:"ap_invoices",col:"billed_source_id",file:"ap_invoice_on_report_migration.sql",why:"vendor invoices on daily reports"},
   {table:"rfis",col:"kind",file:"rfi_pricing_change_order_migration.sql",why:"RFI pricing requests → change orders"},
@@ -3035,6 +3019,94 @@ function checkMigrations(){
     return missing;
   })();
   return _migCheck;
+}
+// ── Broadcast banner: admins post a message, every signed-in user sees it on every screen ──
+const ANN_LEVELS={info:{label:"Info",icon:"📢",color:T.blue,bg:"#0b2540"},warning:{label:"Heads up",icon:"⚠️",color:T.yellow,bg:"#3a2e06"},urgent:{label:"Urgent",icon:"🚨",color:T.red,bg:"#3d0d0d"}};
+async function loadActiveAnnouncements(){
+  const now=new Date().toISOString();
+  try{return await sb(`/app_announcements?active=eq.true&or=(expires_at.is.null,expires_at.gt.${now})&order=created_at.desc&limit=5`,{silent:true})||[];}
+  catch(e){return [];}
+}
+function AnnouncementBanner({user}){
+  const [rows,setRows]=useState([]);
+  const [hidden,setHidden]=useState(()=>{try{return JSON.parse(localStorage.getItem("aime_ann_hidden")||"[]");}catch(e){return [];}});
+  useEffect(()=>{
+    let alive=true;const pull=()=>loadActiveAnnouncements().then(r=>{if(alive)setRows(r);});
+    pull();const t=setInterval(pull,30000);
+    const vis=()=>{if(document.visibilityState==="visible")pull();};document.addEventListener("visibilitychange",vis);window.addEventListener("aime-ann",pull);
+    return()=>{alive=false;clearInterval(t);document.removeEventListener("visibilitychange",vis);window.removeEventListener("aime-ann",pull);};
+  },[]);
+  const hide=(id)=>{const n=[...hidden,id].slice(-50);setHidden(n);try{localStorage.setItem("aime_ann_hidden",JSON.stringify(n));}catch(e){}};
+  const show=rows.filter(r=>!hidden.includes(r.id));
+  if(!user||!show.length)return null;
+  return(<div style={{position:"sticky",top:0,zIndex:900}}>
+    {show.map(a=>{const L=ANN_LEVELS[a.level]||ANN_LEVELS.info;return(
+      <div key={a.id} style={{background:L.bg,borderBottom:`2px solid ${L.color}`,padding:"10px 14px",paddingTop:a===show[0]?padTop(10):10,display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+        <span style={{fontSize:18}}>{L.icon}</span>
+        <div style={{flex:1,minWidth:160}}>
+          <div style={{fontSize:13.5,fontWeight:800,color:L.color,whiteSpace:"pre-wrap"}}>{a.message}</div>
+          <div style={{fontSize:10.5,color:T.muted,marginTop:2}}>{a.created_by||"Admin"} · {new Date(a.created_at).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})}</div>
+        </div>
+        {a.show_refresh&&<button onClick={()=>window.location.reload()} style={{...primBtn,width:"auto",padding:"7px 14px",borderRadius:9,fontSize:12.5,background:L.color,color:"#000"}}>↻ Refresh now</button>}
+        {a.level!=="urgent"&&<button onClick={()=>hide(a.id)} title="Hide this message" style={{...ghostBtn,padding:"5px 9px",fontSize:12}}>✕</button>}
+      </div>);})}
+  </div>);
+}
+const ANN_PRESETS=[
+  {message:"App restarting in 5 minutes — finish and save what you're working on.",level:"warning",show_refresh:false,mins:15},
+  {message:"The app was updated — tap Refresh to get the latest version.",level:"info",show_refresh:true,mins:240},
+  {message:"App is back up — please refresh.",level:"info",show_refresh:true,mins:60},
+  {message:"Do not submit reports right now — maintenance in progress.",level:"urgent",show_refresh:false,mins:30},
+];
+function BroadcastAdmin({user}){
+  const [rows,setRows]=useState([]);const [loading,setLoading]=useState(true);const [err,setErr]=useState("");const [saving,setSaving]=useState(false);
+  const blank={message:"",level:"info",show_refresh:false,mins:""};
+  const [f,setF]=useState(blank);
+  async function load(){setLoading(true);try{setRows(await sb(`/app_announcements?order=created_at.desc&limit=25`)||[]);setErr("");}catch(e){setErr(/app_announcements/.test(String(e.message))?"Run app_announcements_migration.sql in Supabase first.":e.message);}setLoading(false);}
+  useEffect(()=>{load();},[]);
+  async function send(){
+    if(!f.message.trim())return;setSaving(true);
+    try{const m=parseFloat(f.mins);
+      await sb(`/app_announcements`,{method:"POST",body:{message:f.message.trim(),level:f.level,show_refresh:!!f.show_refresh,active:true,created_by:user.name,expires_at:m>0?new Date(Date.now()+m*60000).toISOString():null}});
+      setF(blank);await load();window.dispatchEvent(new Event("aime-ann"));}catch(e){setErr(e.message);}setSaving(false);
+  }
+  async function end(id){try{await sb(`/app_announcements?id=eq.${id}`,{method:"PATCH",body:{active:false,ended_by:user.name,ended_at:new Date().toISOString()}});await load();window.dispatchEvent(new Event("aime-ann"));}catch(e){setErr(e.message);}}
+  const isLive=(r)=>r.active&&(!r.expires_at||new Date(r.expires_at)>new Date());
+  const live=rows.filter(isLive),past=rows.filter(r=>!isLive(r));
+  return(<div style={{padding:"14px 16px 80px"}}>
+    <div style={{fontSize:12,color:T.muted,marginBottom:12,lineHeight:1.5}}>Post a banner every signed-in user sees at the top of every screen. It shows up within 30 seconds (instantly when they open the app). Urgent messages can't be hidden by the user.</div>
+    {err&&<div style={{background:T.redLow,color:T.red,borderRadius:10,padding:"8px 12px",fontSize:12.5,marginBottom:10}}>{err}</div>}
+    <div style={{background:T.surface,border:`1px solid ${T.border}`,borderRadius:12,padding:12,marginBottom:14}}>
+      <div style={{fontSize:11,fontWeight:800,color:T.muted,letterSpacing:"1px",textTransform:"uppercase",marginBottom:8}}>Quick messages</div>
+      <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:12}}>
+        {ANN_PRESETS.map((p,i)=><button key={i} onClick={()=>setF({...p,mins:String(p.mins)})} style={{...ghostBtn,padding:"6px 10px",fontSize:11.5,textAlign:"left"}}>{ANN_LEVELS[p.level].icon} {p.message.length>38?p.message.slice(0,38)+"…":p.message}</button>)}
+      </div>
+      <textarea value={f.message} onChange={e=>setF(x=>({...x,message:e.target.value}))} placeholder="Type your message…" rows={2} style={{...inp,width:"100%",resize:"vertical",marginBottom:10}}/>
+      <div style={{display:"flex",gap:6,marginBottom:10}}>
+        {Object.entries(ANN_LEVELS).map(([k,L])=><button key={k} onClick={()=>setF(x=>({...x,level:k}))} style={{...ghostBtn,flex:1,padding:"8px 6px",fontSize:12,borderColor:f.level===k?L.color:T.border,color:f.level===k?L.color:T.sub,background:f.level===k?L.bg:"transparent"}}>{L.icon} {L.label}</button>)}
+      </div>
+      <div style={{display:"flex",alignItems:"center",gap:14,flexWrap:"wrap",fontSize:12.5,color:T.sub,marginBottom:12}}>
+        <label style={{display:"flex",alignItems:"center",gap:6,cursor:"pointer"}}><input type="checkbox" checked={f.show_refresh} onChange={e=>setF(x=>({...x,show_refresh:e.target.checked}))}/> Add "Refresh now" button</label>
+        <label style={{display:"flex",alignItems:"center",gap:6}}>Take down after <select value={f.mins} onChange={e=>setF(x=>({...x,mins:e.target.value}))} style={{...inp,padding:"5px 8px",width:"auto"}}>
+          <option value="">— I'll end it —</option><option value="15">15 min</option><option value="30">30 min</option><option value="60">1 hour</option><option value="240">4 hours</option><option value="1440">1 day</option><option value="10080">1 week</option></select></label>
+      </div>
+      {f.message.trim()&&<div style={{marginBottom:10,borderRadius:10,overflow:"hidden",border:`1px solid ${T.border}`}}><div style={{fontSize:10,color:T.muted,padding:"4px 10px",background:T.bg}}>PREVIEW</div>
+        <div style={{background:ANN_LEVELS[f.level].bg,borderTop:`2px solid ${ANN_LEVELS[f.level].color}`,padding:"10px 12px",display:"flex",alignItems:"center",gap:10}}><span style={{fontSize:18}}>{ANN_LEVELS[f.level].icon}</span><span style={{flex:1,fontSize:13.5,fontWeight:800,color:ANN_LEVELS[f.level].color,whiteSpace:"pre-wrap"}}>{f.message}</span>{f.show_refresh&&<span style={{...primBtn,width:"auto",padding:"6px 12px",borderRadius:9,fontSize:12,background:ANN_LEVELS[f.level].color,color:"#000"}}>↻ Refresh now</span>}</div></div>}
+      <button onClick={send} disabled={saving||!f.message.trim()} style={{...primBtn,borderRadius:10,background:T.orange,color:"#000",opacity:f.message.trim()?1:0.5}}>{saving?"Sending…":"📢 Send to everyone"}</button>
+    </div>
+    <div style={{fontSize:11,fontWeight:800,color:T.muted,letterSpacing:"1px",textTransform:"uppercase",marginBottom:8}}>Live now ({live.length})</div>
+    {loading?<Spinner/>:live.length===0?<div style={{fontSize:12.5,color:T.muted,marginBottom:14}}>Nothing showing.</div>:live.map(r=>{const L=ANN_LEVELS[r.level]||ANN_LEVELS.info;return(
+      <div key={r.id} style={{display:"flex",alignItems:"center",gap:10,background:L.bg,border:`1px solid ${L.color}60`,borderRadius:10,padding:"9px 12px",marginBottom:8}}>
+        <span>{L.icon}</span><div style={{flex:1}}><div style={{fontSize:13,fontWeight:700,color:L.color}}>{r.message}</div>
+        <div style={{fontSize:10.5,color:T.muted}}>{r.created_by} · {new Date(r.created_at).toLocaleString([],{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}{r.expires_at?` · ends ${new Date(r.expires_at).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})}`:""}{r.show_refresh?" · refresh button":""}</div></div>
+        <button onClick={()=>end(r.id)} style={{...ghostBtn,padding:"6px 11px",fontSize:12,color:T.red,borderColor:`${T.red}60`}}>End</button>
+      </div>);})}
+    {past.length>0&&<><div style={{fontSize:11,fontWeight:800,color:T.muted,letterSpacing:"1px",textTransform:"uppercase",margin:"14px 0 8px"}}>Recent</div>
+      {past.slice(0,10).map(r=><div key={r.id} style={{display:"flex",gap:10,alignItems:"center",fontSize:12,color:T.muted,padding:"6px 2px",borderBottom:`1px solid ${T.border}`}}>
+        <span>{(ANN_LEVELS[r.level]||ANN_LEVELS.info).icon}</span><span style={{flex:1,color:T.sub}}>{r.message}</span>
+        <span>{new Date(r.created_at).toLocaleDateString([],{month:"short",day:"numeric"})}</span>
+        <button onClick={()=>setF({message:r.message,level:r.level,show_refresh:r.show_refresh,mins:""})} style={{...ghostBtn,padding:"3px 8px",fontSize:11}}>Reuse</button></div>)}</>}
+  </div>);
 }
 function MigrationBanner({user}){
   const [missing,setMissing]=useState([]);
@@ -20969,6 +21041,7 @@ function AppInner(){
 
   return(
     <div style={{maxWidth:shellMax(screen),margin:"0 auto",transition:"max-width 0.15s ease",fontFamily:"'DM Sans',system-ui,sans-serif",color:T.text,background:T.bg,minHeight:"100vh"}}>
+      <AnnouncementBanner user={user}/>
       {syncMsg&&<div style={{background:T.green,color:"#000",padding:"10px 16px",fontSize:13,fontWeight:700,textAlign:"center"}}>{syncMsg}</div>}
       {err&&<div style={{background:T.red,color:"#fff",padding:"8px 16px",fontSize:12,cursor:"pointer"}} onClick={()=>setErr("")}>{err} ✕</div>}
       {!user&&restoring&&(
