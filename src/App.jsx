@@ -2985,6 +2985,7 @@ function ActivityScreen({user,onBack,embedded}){
    Admins see a banner on the home screen naming any that are missing, so the
    app can't silently run ahead of the database again. */
 const REQUIRED_MIGRATIONS=[
+  {table:"mfg_parts_orders",col:"needed_by",file:"parts_orders_migration.sql",why:"Manufacturing parts orders"},
   {table:"app_announcements",col:"show_refresh",file:"app_announcements_migration.sql",why:"broadcast banner messages"},
   {table:"time_cards",col:"source_id",file:"time_cards_follow_report_migration.sql",why:"daily report / T&M hours onto time cards"},
   {table:"ap_invoices",col:"billed_source_id",file:"ap_invoice_on_report_migration.sql",why:"vendor invoices on daily reports"},
@@ -3027,6 +3028,41 @@ async function loadActiveAnnouncements(){
   try{return await sb(`/app_announcements?active=eq.true&or=(expires_at.is.null,expires_at.gt.${now})&order=created_at.desc&limit=5`,{silent:true})||[];}
   catch(e){return [];}
 }
+const APP_LOADED_AT=Date.now();
+// Detects a new deploy by re-reading index.html (no cache) — a new build changes its script tags.
+async function fetchAppFingerprint(){
+  try{const r=await fetch(`${window.location.origin}/?v=${Date.now()}`,{cache:"no-store"});if(!r.ok)return null;
+    const html=await r.text();const tags=(html.match(/<(script|link)[^>]+(src|href)="[^"]+"/g)||[]).join("|");return tags||html.length+":"+html.slice(0,4000);}
+  catch(e){return null;}
+}
+function UpdateWatcher(){
+  const [pending,setPending]=useState(null);   // {why,by,at}
+  const [secs,setSecs]=useState(60);
+  useEffect(()=>{
+    let base=null,alive=true;
+    const check=async()=>{const fp=await fetchAppFingerprint();if(!alive||!fp)return;if(base===null){base=fp;return;}
+      if(fp!==base)window.dispatchEvent(new CustomEvent("aime-update",{detail:{why:"deploy"}}));};
+    check();const t=setInterval(check,60000);
+    const vis=()=>{if(document.visibilityState==="visible")check();};document.addEventListener("visibilitychange",vis);
+    const on=(e)=>{if(!alive)return;
+      // Nobody looking at it? Just reload.
+      if(document.visibilityState==="hidden"){window.location.reload();return;}
+      setPending(p=>p||{...(e.detail||{}),at:Date.now()});};
+    window.addEventListener("aime-update",on);
+    return()=>{alive=false;clearInterval(t);document.removeEventListener("visibilitychange",vis);window.removeEventListener("aime-update",on);};
+  },[]);
+  useEffect(()=>{if(!pending)return;setSecs(60);const t=setInterval(()=>setSecs(s=>{if(s<=1){window.location.reload();return 0;}return s-1;}),1000);return()=>clearInterval(t);},[pending]);
+  if(!pending)return null;
+  return(<div style={{position:"fixed",left:0,right:0,bottom:0,zIndex:2000,background:"#0b2540",borderTop:`2px solid ${T.blue}`,padding:"12px 14px calc(12px + env(safe-area-inset-bottom))",display:"flex",alignItems:"center",gap:10,flexWrap:"wrap",boxShadow:"0 -6px 20px #0008"}}>
+    <span style={{fontSize:20}}>🔄</span>
+    <div style={{flex:1,minWidth:170}}>
+      <div style={{fontSize:13.5,fontWeight:800,color:T.blue}}>App update — refreshing in {secs}s</div>
+      <div style={{fontSize:11.5,color:T.sub}}>Save what you're working on.{pending.by?` (sent by ${pending.by})`:""}</div>
+    </div>
+    <button onClick={()=>window.location.reload()} style={{...primBtn,width:"auto",padding:"8px 14px",borderRadius:9,fontSize:12.5,background:T.blue,color:"#000"}}>↻ Refresh now</button>
+    {!pending.snoozed&&<button onClick={()=>{const p=pending;setPending(null);setTimeout(()=>setPending({...p,snoozed:true,at:Date.now()}),5*60000);}} style={{...ghostBtn,padding:"7px 11px",fontSize:12}}>Wait 5 min</button>}
+  </div>);
+}
 function AnnouncementBanner({user}){
   const [rows,setRows]=useState([]);
   const [hidden,setHidden]=useState(()=>{try{return JSON.parse(localStorage.getItem("aime_ann_hidden")||"[]");}catch(e){return [];}});
@@ -3037,7 +3073,9 @@ function AnnouncementBanner({user}){
     return()=>{alive=false;clearInterval(t);document.removeEventListener("visibilitychange",vis);window.removeEventListener("aime-ann",pull);};
   },[]);
   const hide=(id)=>{const n=[...hidden,id].slice(-50);setHidden(n);try{localStorage.setItem("aime_ann_hidden",JSON.stringify(n));}catch(e){}};
-  const show=rows.filter(r=>!hidden.includes(r.id));
+  const show=rows.filter(r=>r.level!=="reload"&&!hidden.includes(r.id));
+  // A "reload" row posted after this page loaded = admin pressed Force refresh.
+  useEffect(()=>{const f=rows.find(r=>r.level==="reload"&&new Date(r.created_at).getTime()>APP_LOADED_AT);if(f)window.dispatchEvent(new CustomEvent("aime-update",{detail:{why:"forced",by:f.created_by}}));},[rows]);
   if(!user||!show.length)return null;
   return(<div style={{position:"sticky",top:0,zIndex:900}}>
     {show.map(a=>{const L=ANN_LEVELS[a.level]||ANN_LEVELS.info;return(
@@ -3070,12 +3108,23 @@ function BroadcastAdmin({user}){
       await sb(`/app_announcements`,{method:"POST",body:{message:f.message.trim(),level:f.level,show_refresh:!!f.show_refresh,active:true,created_by:user.name,expires_at:m>0?new Date(Date.now()+m*60000).toISOString():null}});
       setF(blank);await load();window.dispatchEvent(new Event("aime-ann"));}catch(e){setErr(e.message);}setSaving(false);
   }
+  async function forceRefresh(){
+    if(!window.confirm("Refresh the app for everyone who has it open?\n\nThey get a 60-second countdown (one 5-minute snooze) so they can save their work."))return;
+    setSaving(true);
+    try{await sb(`/app_announcements`,{method:"POST",body:{message:"Force refresh",level:"reload",show_refresh:false,active:true,created_by:user.name,expires_at:new Date(Date.now()+15*60000).toISOString()}});await load();}
+    catch(e){setErr(e.message);}setSaving(false);
+  }
   async function end(id){try{await sb(`/app_announcements?id=eq.${id}`,{method:"PATCH",body:{active:false,ended_by:user.name,ended_at:new Date().toISOString()}});await load();window.dispatchEvent(new Event("aime-ann"));}catch(e){setErr(e.message);}}
   const isLive=(r)=>r.active&&(!r.expires_at||new Date(r.expires_at)>new Date());
-  const live=rows.filter(isLive),past=rows.filter(r=>!isLive(r));
+  const msgs=rows.filter(r=>r.level!=="reload");const live=msgs.filter(isLive),past=msgs.filter(r=>!isLive(r));
   return(<div style={{padding:"14px 16px 80px"}}>
     <div style={{fontSize:12,color:T.muted,marginBottom:12,lineHeight:1.5}}>Post a banner every signed-in user sees at the top of every screen. It shows up within 30 seconds (instantly when they open the app). Urgent messages can't be hidden by the user.</div>
     {err&&<div style={{background:T.redLow,color:T.red,borderRadius:10,padding:"8px 12px",fontSize:12.5,marginBottom:10}}>{err}</div>}
+    <div style={{background:T.surface,border:`1px solid ${T.blue}60`,borderRadius:12,padding:12,marginBottom:14}}>
+      <div style={{fontSize:13,fontWeight:800,color:T.blue,marginBottom:4}}>🔄 Force everyone to refresh</div>
+      <div style={{fontSize:11.5,color:T.muted,lineHeight:1.5,marginBottom:10}}>The app also checks for a new deploy every minute and refreshes people on its own — use this if someone's stuck on the old version. Everyone gets a 60-second countdown first.</div>
+      <button onClick={forceRefresh} disabled={saving} style={{...primBtn,borderRadius:10,background:T.blue,color:"#000"}}>🔄 Refresh everyone now</button>
+    </div>
     <div style={{background:T.surface,border:`1px solid ${T.border}`,borderRadius:12,padding:12,marginBottom:14}}>
       <div style={{fontSize:11,fontWeight:800,color:T.muted,letterSpacing:"1px",textTransform:"uppercase",marginBottom:8}}>Quick messages</div>
       <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:12}}>
@@ -16772,8 +16821,273 @@ async function restoreShipmentStock(shipId){
   await sb(`/mfg_inventory_txns?shipping_log_id=eq.${shipId}`,{method:"DELETE"}).catch(()=>{});
 }
 
+/* ── Manufacturing Parts Orders ─────────────────────────────────────────────
+   Built from shop inventory; Admin + PM create, mark ordered, print and receive.
+   Receiving posts "Received" inventory txns, so stock goes up in one step. */
+const PO_STATUS={draft:{label:"Draft",color:T.muted},ordered:{label:"Ordered",color:T.blue},partial:{label:"Partly received",color:T.yellow},received:{label:"✓ Received",color:T.green},cancelled:{label:"Cancelled",color:T.red}};
+function poStatus(o,lines){
+  if(o.status==="draft"||o.status==="cancelled")return o.status;
+  const ls=(lines||[]).filter(l=>(parseFloat(l.qty_ordered)||0)>0);
+  if(!ls.length)return o.status;
+  const done=ls.every(l=>(parseFloat(l.qty_received)||0)>=(parseFloat(l.qty_ordered)||0));
+  if(done)return "received";
+  return ls.some(l=>(parseFloat(l.qty_received)||0)>0)?"partial":"ordered";
+}
+const canPartsOrder=(u)=>!!u&&(u.role==="admin"||u.role==="pm");
+const poErrMissing=(e)=>/mfg_parts_order/.test(String(e&&e.message||e));
+function printPartsOrder(order,lines,job){
+  const esc=(v)=>String(v==null?"":v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  const fmtD=(d)=>d?new Date(d+"T12:00:00").toLocaleDateString("en-US"):"—";
+  const ls=lines.filter(l=>(parseFloat(l.qty_ordered)||0)>0);
+  const groups={};ls.forEach(l=>{const v=(l.vendor||order.vendor||"").trim()||"—";(groups[v]=groups[v]||[]).push(l);});
+  const sheets=Object.entries(groups).map(([vendor,gl])=>`<div class="sheet">
+    <div class="hd"><div>${AIME_LOGO_IMG(48)}<div class="sub">Manufacturing Division</div></div><div style="text-align:right"><div class="t">PARTS ORDER</div></div></div>
+    <div class="meta">
+      <div><div class="k">Vendor</div><div class="v">${esc(vendor)}</div></div>
+      <div><div class="k">Order date</div><div class="v">${fmtD(order.order_date)}</div></div>
+      <div><div class="k">Needed by</div><div class="v">${fmtD(order.needed_by)}</div></div>
+      <div><div class="k">Job</div><div class="v">${job?esc(job.job_number+(job.customer?" · "+job.customer:"")):"Shop stock"}</div></div>
+      <div><div class="k">Ordered by</div><div class="v">${esc(order.ordered_by||order.created_by||"")}</div></div>
+      <div><div class="k">Ship to</div><div class="v">AIME Shop</div></div>
+    </div>
+    <table><thead><tr><th style="width:28px">#</th><th style="width:130px">Part #</th><th>Description</th><th style="width:50px">Unit</th><th style="width:60px;text-align:right">Qty</th><th style="width:160px">Notes</th></tr></thead>
+    <tbody>${gl.map((l,i)=>`<tr><td>${i+1}</td><td><b>${esc(l.part_number||"—")}</b></td><td>${esc(l.description||"")}</td><td>${esc(l.unit||"ea")}</td><td style="text-align:right"><b>${esc(l.qty_ordered)}</b></td><td>${esc(l.notes||"")}</td></tr>`).join("")}</tbody></table>
+    ${order.notes?`<div style="margin-top:14px"><div class="k">Notes</div><div style="font-size:12px">${esc(order.notes)}</div></div>`:""}
+    <div class="sig"><div>Ordered by / date</div><div>Approved by / date</div><div>Vendor confirmation #</div></div>
+  </div>`).join("");
+  const w=window.open("","_blank");if(!w){alert("Pop-up blocked — allow pop-ups to print.");return;}
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"/><title>Parts Order${order.vendor?" — "+esc(order.vendor):""}</title><style>
+    @page{size:letter portrait;margin:0.5in}*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:0}
+    .sheet{page-break-after:always}.sheet:last-child{page-break-after:auto}
+    .hd{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #f97316;padding-bottom:10px}
+    .sub{font-size:10px;color:#555;margin-top:3px}.t{font-size:22px;font-weight:900;letter-spacing:.5px}
+    .meta{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px 14px;margin:14px 0}
+    .k{font-size:9px;color:#666;text-transform:uppercase;letter-spacing:.6px}.v{font-size:12.5px;font-weight:700}
+    table{width:100%;border-collapse:collapse;font-size:11.5px}th{background:#1f2937;color:#fff;text-align:left;padding:6px 7px;font-size:9.5px;text-transform:uppercase;letter-spacing:.5px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    td{border-bottom:1px solid #ccc;padding:7px}
+    .sig{display:flex;gap:30px;margin-top:46px;font-size:10px;color:#555}.sig div{flex:1;border-top:1px solid #333;padding-top:4px}
+  </style></head><body>${sheets||"<p>No parts on this order.</p>"}<script>setTimeout(()=>window.print(),400)</script></body></html>`);
+  w.document.close();
+}
+function PartsOrdersPanel({user,jobId,job,onErr}){
+  const [orders,setOrders]=useState([]);const [lines,setLines]=useState([]);const [loading,setLoading]=useState(true);const [missing,setMissing]=useState(false);
+  const [stock,setStock]=useState(null);const [editing,setEditing]=useState(null);const [receiving,setReceiving]=useState(null);const [showDone,setShowDone]=useState(false);
+  const canEdit=canPartsOrder(user);
+  async function load(){
+    setLoading(true);
+    try{
+      const o=await sb(`/mfg_parts_orders?${jobId?`job_id=eq.${jobId}&`:""}order=order_date.desc,created_at.desc`);
+      const ids=(o||[]).map(x=>x.id);
+      const l=ids.length?await sb(`/mfg_parts_order_lines?order_id=in.(${ids.join(",")})&order=sort.asc,created_at.asc`):[];
+      setOrders(o||[]);setLines(l||[]);setMissing(false);
+    }catch(e){if(poErrMissing(e))setMissing(true);else onErr(e.message);}
+    setLoading(false);
+  }
+  async function loadStock(){try{setStock(await loadShopStock());}catch(e){}}
+  useEffect(()=>{load();loadStock();},[jobId]);
+  const jobs=stock?stock.jobs:[];
+  const jobOf=(id)=>jobs.find(j=>j.id===id)||(job&&job.id===id?job:null);
+  const linesOf=(id)=>lines.filter(l=>l.order_id===id);
+  if(missing)return(<div style={{...cardS,borderLeft:`3px solid ${T.red}`,fontSize:13,color:T.sub,lineHeight:1.6}}><b style={{color:T.red}}>Parts orders aren't set up in the database yet.</b> Ask the admin to run <code>parts_orders_migration.sql</code> in Supabase, then reload.</div>);
+  if(editing)return <PartsOrderEditor user={user} order={editing.order} lines={editing.lines} stock={stock} job={job} jobId={jobId} onErr={onErr} onClose={async()=>{setEditing(null);await Promise.all([load(),loadStock()]);}}/>;
+  const withSt=orders.map(o=>({o,ls:linesOf(o.id),st:poStatus(o,linesOf(o.id))}));
+  const open=withSt.filter(x=>x.st!=="received"&&x.st!=="cancelled"),done=withSt.filter(x=>x.st==="received"||x.st==="cancelled");
+  const card=({o,ls,st})=>{const S=PO_STATUS[st]||PO_STATUS.draft;const j=jobOf(o.job_id);const n=ls.filter(l=>(parseFloat(l.qty_ordered)||0)>0);const inN=n.filter(l=>(parseFloat(l.qty_received)||0)>=(parseFloat(l.qty_ordered)||0)).length;const anyRecv=ls.some(l=>(parseFloat(l.qty_received)||0)>0);
+    return(<div key={o.id} style={{...cardS,marginBottom:8,borderLeft:`3px solid ${S.color}`,opacity:st==="received"||st==="cancelled"?0.8:1}}>
+      <div style={{display:"flex",justifyContent:"space-between",gap:8,alignItems:"flex-start"}}>
+        <div style={{minWidth:0}}>
+          <div style={{fontSize:14,fontWeight:800,color:T.text}}>{o.vendor||[...new Set(ls.map(l=>l.vendor).filter(Boolean))].join(" / ")||"No vendor"}</div>
+          <div style={{fontSize:11.5,color:T.muted,marginTop:2}}>{st==="draft"?"Started":"Ordered"} {o.order_date}{o.needed_by?` · needed ${o.needed_by}`:""}{!jobId?` · ${j?j.job_number:"shop stock"}`:""} · {o.ordered_by||o.created_by}</div>
+          <div style={{fontSize:11.5,color:T.sub,marginTop:2}}>{n.length} part{n.length===1?"":"s"}{st!=="draft"?` · ${inN} of ${n.length} in`:""}</div>
+        </div>
+        <span style={{...pill(S.color),fontSize:10,flexShrink:0}}>{S.label}</span>
+      </div>
+      <div style={{display:"flex",gap:6,marginTop:8,flexWrap:"wrap"}}>
+        {canEdit&&(st==="ordered"||st==="partial")&&<button onClick={()=>setReceiving(receiving===o.id?null:o.id)} style={{...primBtn,width:"auto",padding:"6px 12px",borderRadius:9,fontSize:12,background:T.green,color:"#000"}}>📥 Receive</button>}
+        <button onClick={()=>printPartsOrder(o,ls,j)} style={{...ghostBtn,padding:"6px 11px",fontSize:12}}>🖨️ Print</button>
+        {canEdit&&!anyRecv&&st!=="cancelled"&&<button onClick={()=>setEditing({order:o,lines:ls})} style={{...ghostBtn,padding:"6px 11px",fontSize:12}}>✏️ {st==="draft"?"Open":"Edit"}</button>}
+        {(!canEdit||anyRecv||st==="cancelled")&&<button onClick={()=>setReceiving(receiving===o.id?null:o.id)} style={{...ghostBtn,padding:"6px 11px",fontSize:12}}>{receiving===o.id?"Hide":"View"}</button>}
+      </div>
+      {receiving===o.id&&<PartsOrderReceive order={o} lines={ls} stock={stock} user={user} canEdit={canEdit&&(st==="ordered"||st==="partial")} onErr={onErr} onDone={async()=>{setReceiving(null);await Promise.all([load(),loadStock()]);}}/>}
+    </div>);};
+  return(<div>
+    {canEdit&&<button onClick={()=>setEditing({order:null,lines:[]})} style={{...primBtn,borderRadius:12,background:T.orange,color:"#000",marginBottom:12}}>+ New Parts Order</button>}
+    {!canEdit&&<div style={{fontSize:11.5,color:T.muted,marginBottom:10}}>Parts orders are created and received by a PM or admin.</div>}
+    {loading&&<Spinner/>}
+    {!loading&&!orders.length&&<div style={{textAlign:"center",padding:"30px 0",color:T.muted}}><div style={{fontSize:30,marginBottom:6}}>🧾</div>No parts orders{jobId?" for this job":""} yet.</div>}
+    {open.map(card)}
+    {done.length>0&&<button onClick={()=>setShowDone(s=>!s)} style={{...ghostBtn,width:"100%",textAlign:"center",fontSize:12,margin:"6px 0 8px"}}>{showDone?"Hide":"Show"} received / cancelled ({done.length})</button>}
+    {showDone&&done.map(card)}
+  </div>);
+}
+function PartsOrderReceive({order,lines,stock,user,canEdit,onErr,onDone}){
+  const ls=lines.filter(l=>(parseFloat(l.qty_ordered)||0)>0);
+  const left=(l)=>Math.max(0,(parseFloat(l.qty_ordered)||0)-(parseFloat(l.qty_received)||0));
+  const [qty,setQty]=useState(()=>{const m={};ls.forEach(l=>m[l.id]=left(l)?String(left(l)):"");return m;});
+  const [slip,setSlip]=useState("");const [date,setDate]=useState(today());const [saving,setSaving]=useState(false);
+  const total=ls.reduce((s,l)=>s+(parseFloat(qty[l.id])||0),0);
+  async function receive(){
+    if(!(total>0)){onErr("Enter what came in.");return;}
+    setSaving(true);
+    try{
+      let items=stock?[...stock.items]:await API.mfg.inventory.list();
+      for(const l of ls){
+        const q=parseFloat(qty[l.id])||0;if(!(q>0))continue;
+        let invId=l.inventory_id;
+        if(!invId){
+          const pn=(l.part_number||"").trim()||(l.description||"").trim().slice(0,40);
+          const it=await findOrCreateStockPart(items,pn,l.description||"",{vendor:l.vendor||order.vendor||null,unit:l.unit||"ea"});
+          invId=it.id;if(!items.find(x=>x.id===it.id))items.push(it);
+          await sb(`/mfg_parts_order_lines?id=eq.${l.id}`,{method:"PATCH",body:{inventory_id:invId,part_number:it.part_number}});
+        }
+        await API.mfg.inventoryTxns.create({inventory_id:invId,qty:q,txn_type:"Received",txn_date:date,entered_by:user.name,reference:slip.trim()||null,vendor:l.vendor||order.vendor||null,job_id:order.job_id||null,notes:`Parts order ${order.vendor||""} ${order.order_date}`.trim()});
+        await sb(`/mfg_parts_order_lines?id=eq.${l.id}`,{method:"PATCH",body:{qty_received:(parseFloat(l.qty_received)||0)+q}});
+      }
+      const after=ls.every(l=>(parseFloat(l.qty_received)||0)+(parseFloat(qty[l.id])||0)>=(parseFloat(l.qty_ordered)||0));
+      await sb(`/mfg_parts_orders?id=eq.${order.id}`,{method:"PATCH",body:{status:after?"received":"ordered",updated_at:new Date().toISOString()}});
+      await onDone();
+    }catch(e){onErr(e.message);}
+    setSaving(false);
+  }
+  return(<div style={{marginTop:10,paddingTop:10,borderTop:`1px solid ${T.border}`}}>
+    {ls.map(l=>{const L=left(l);return(<div key={l.id} style={{display:"flex",alignItems:"center",gap:8,padding:"6px 0",borderBottom:`1px solid ${T.border}`,fontSize:12.5}}>
+      <div style={{flex:1,minWidth:0}}><b style={{color:T.orange}}>{l.part_number||"(new part)"}</b> <span style={{color:T.sub}}>{l.description||""}</span>
+        <div style={{fontSize:11,color:T.muted}}>ordered {l.qty_ordered} {l.unit||"ea"} · in {parseFloat(l.qty_received)||0}{L===0?" ✓":""}</div></div>
+      {canEdit&&L>0?<input type="number" value={qty[l.id]} onChange={e=>setQty(m=>({...m,[l.id]:e.target.value}))} style={{...inp,width:70,textAlign:"center",fontWeight:800,padding:"6px"}}/>
+        :<span style={{color:L===0?T.green:T.muted,fontWeight:800}}>{L===0?"✓":L+" left"}</span>}
+    </div>);})}
+    {canEdit&&<>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,margin:"10px 0"}}>
+        <div><label style={lbl}>Packing slip / BOL #</label><input value={slip} onChange={e=>setSlip(e.target.value)} style={inp}/></div>
+        <div><label style={lbl}>Date received</label><input type="date" value={date} onChange={e=>setDate(e.target.value)} style={inp}/></div>
+      </div>
+      <button onClick={receive} disabled={saving||!(total>0)} style={{...primBtn,borderRadius:10,background:T.green,color:"#000",opacity:total>0?1:0.5}}>{saving?"Receiving…":`Receive ${total} into stock`}</button>
+    </>}
+  </div>);
+}
+function PartsOrderEditor({user,order,lines:initLines,stock,job,jobId,onErr,onClose}){
+  const items=stock?stock.items:[];const calc=useMemo(()=>stock?stockCalc(stock):{},[stock]);
+  const jobs=(stock?stock.jobs:[]).filter(j=>j.status==="active"||j.id===(order&&order.job_id)||j.id===jobId);
+  const [h,setH]=useState(()=>({vendor:order?.vendor||"",job_id:order?.job_id||jobId||"",order_date:order?.order_date||today(),needed_by:order?.needed_by||"",notes:order?.notes||""}));
+  // qty by inventory id; extra = typed-in parts not in inventory
+  const [qty,setQty]=useState(()=>{const m={};(initLines||[]).forEach(l=>{if(l.inventory_id)m[l.inventory_id]=String(l.qty_ordered);});return m;});
+  const [lineNotes,setLineNotes]=useState(()=>{const m={};(initLines||[]).forEach(l=>{if(l.inventory_id&&l.notes)m[l.inventory_id]=l.notes;});return m;});
+  const [extra,setExtra]=useState(()=>(initLines||[]).filter(l=>!l.inventory_id).map(l=>({k:l.id,part_number:l.part_number||"",description:l.description||"",unit:l.unit||"ea",qty:String(l.qty_ordered),notes:l.notes||""})));
+  const [q,setQ]=useState("");const [view,setView]=useState((initLines||[]).length?"order":"all");const [saving,setSaving]=useState(false);
+  const vendors=[...new Set(items.map(i=>(i.vendor||"").trim()).filter(Boolean))].sort();
+  // What this order should cover: whole shop, or just the job it's for.
+  const forJob=h.job_id||null;
+  const needFor=(id)=>{const o=calc[id];if(!o)return{short:0,reorder:false,need:0};
+    if(forJob){const need=o.uses.filter(u=>u.job&&u.job.id===forJob).reduce((s,u)=>s+u.remaining*u.qpa,0);return{short:Math.max(0,Math.ceil(need-o.available)),reorder:o.needsReorder,need};}
+    return{short:Math.ceil(o.short),reorder:o.needsReorder,need:o.needOpen};};
+  const suggestQty=(id)=>{const o=calc[id];if(!o)return 0;const n=needFor(id);const toReorder=o.needsReorder?Math.ceil(o.reorder*2-o.available):0;return Math.max(n.short,toReorder,0);};
+  const onOrder=Object.entries(qty).filter(([,v])=>(parseFloat(v)||0)>0).length+extra.filter(x=>(parseFloat(x.qty)||0)>0).length;
+  const shortN=items.filter(i=>needFor(i.id).short>0).length,reorderN=items.filter(i=>calc[i.id]?.needsReorder).length;
+  const list=items.filter(i=>{
+    const s=q.trim().toLowerCase();
+    if(s&&![i.part_number,i.description,i.vendor,i.bin_location].some(v=>String(v||"").toLowerCase().includes(s)))return false;
+    if(view==="order")return (parseFloat(qty[i.id])||0)>0;
+    if(view==="short")return needFor(i.id).short>0;
+    if(view==="reorder")return !!calc[i.id]?.needsReorder;
+    return true;
+  }).sort((a,b)=>String(a.part_number).localeCompare(String(b.part_number),undefined,{numeric:true}));
+  function fillSuggested(){
+    const v=h.vendor.trim().toLowerCase();let n=0;
+    setQty(m=>{const x={...m};items.forEach(i=>{if(v&&i.vendor&&i.vendor.trim().toLowerCase()!==v)return;const s=suggestQty(i.id);if(s>0&&!(parseFloat(x[i.id])>0)){x[i.id]=String(s);n++;}});return x;});
+    setView("order");
+  }
+  async function save(markOrdered){
+    const invLines=Object.entries(qty).filter(([,v])=>(parseFloat(v)||0)>0).map(([id,v])=>{const it=items.find(i=>i.id===id)||{};return{inventory_id:id,part_number:it.part_number||null,description:it.description||null,unit:it.unit||"ea",vendor:it.vendor||null,qty_ordered:parseFloat(v),notes:lineNotes[id]||null};});
+    const exLines=extra.filter(x=>(parseFloat(x.qty)||0)>0&&(x.part_number.trim()||x.description.trim())).map(x=>({inventory_id:null,part_number:x.part_number.trim()||null,description:x.description.trim()||null,unit:x.unit||"ea",vendor:null,qty_ordered:parseFloat(x.qty),notes:x.notes||null}));
+    const all=[...invLines,...exLines];
+    if(!all.length){onErr("Enter a quantity on at least one part.");return;}
+    const lineVendors=[...new Set(all.map(l=>l.vendor).filter(Boolean))];
+    if(!h.vendor.trim()&&lineVendors.length===1)h.vendor=lineVendors[0];   // all parts from one vendor → use it
+    if(markOrdered&&!h.vendor.trim()&&!lineVendors.length&&!window.confirm("No vendor entered. Mark ordered anyway?"))return;
+    setSaving(true);
+    try{
+      const head={vendor:h.vendor.trim()||null,job_id:h.job_id||null,order_date:h.order_date||today(),needed_by:h.needed_by||null,notes:h.notes.trim()||null,updated_at:new Date().toISOString(),
+        ...(markOrdered?{status:"ordered",ordered_by:user.name,ordered_at:new Date().toISOString()}:{})};
+      let row=order;
+      if(order){await sb(`/mfg_parts_orders?id=eq.${order.id}`,{method:"PATCH",body:head});row={...order,...head};await sb(`/mfg_parts_order_lines?order_id=eq.${order.id}`,{method:"DELETE"});}
+      else{const r=await sb(`/mfg_parts_orders`,{method:"POST",body:{...head,status:markOrdered?"ordered":"draft",created_by:user.name},prefer:"return=representation"});row=Array.isArray(r)?r[0]:r;}
+      const body=all.map((l,i)=>({...l,order_id:row.id,sort:i}));
+      const saved=await sb(`/mfg_parts_order_lines`,{method:"POST",body,prefer:"return=representation"});
+      if(markOrdered){const j=(stock?stock.jobs:[]).find(x=>x.id===row.job_id)||(job&&job.id===row.job_id?job:null);printPartsOrder(row,Array.isArray(saved)?saved:body,j);}
+      await onClose();
+    }catch(e){onErr(e.message);}
+    setSaving(false);
+  }
+  async function del(){
+    if(!order){await onClose();return;}
+    if(!window.confirm("Delete this parts order?"))return;
+    try{await sb(`/mfg_parts_orders?id=eq.${order.id}`,{method:"DELETE"});await onClose();}catch(e){onErr(e.message);}
+  }
+  const chip=(id,label,n,c)=><button key={id} onClick={()=>setView(id)} style={{border:`1px solid ${view===id?c:T.border}`,background:view===id?c+"22":"transparent",color:view===id?c:T.sub,borderRadius:20,padding:"4px 10px",fontSize:11,fontWeight:800,cursor:"pointer",fontFamily:"inherit"}}>{label}{n!=null?` (${n})`:""}</button>;
+  return(<div>
+    <datalist id="po-vendors">{vendors.map(v=><option key={v} value={v}/>)}</datalist>
+    <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:10}}>
+      <button onClick={onClose} style={{...ghostBtn,padding:"6px 10px",fontSize:12}}>← Orders</button>
+      <div style={{fontSize:16,fontWeight:900}}>🧾 {order?(order.status==="draft"?"Draft parts order":"Edit parts order"):"New parts order"}</div>
+    </div>
+    <div style={{...cardS,marginBottom:12}}>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}}>
+        <div><label style={lbl}>Vendor</label><input list="po-vendors" value={h.vendor} onChange={e=>setH(x=>({...x,vendor:e.target.value}))} placeholder="Who you're ordering from" style={inp}/></div>
+        <div><label style={lbl}>For job (optional)</label><select value={h.job_id} onChange={e=>setH(x=>({...x,job_id:e.target.value}))} style={inpSel} disabled={!!jobId}><option value="">Shop stock</option>{jobs.map(j=><option key={j.id} value={j.id}>{j.job_number}{j.customer?" · "+j.customer:""}</option>)}{jobId&&!jobs.find(j=>j.id===jobId)&&job&&<option value={job.id}>{job.job_number}</option>}</select></div>
+        <div><label style={lbl}>Order date</label><input type="date" value={h.order_date} onChange={e=>setH(x=>({...x,order_date:e.target.value}))} style={inp}/></div>
+        <div><label style={lbl}>Needed by</label><input type="date" value={h.needed_by} onChange={e=>setH(x=>({...x,needed_by:e.target.value}))} style={inp}/></div>
+      </div>
+      <div><label style={lbl}>Notes (prints on the order)</label><input value={h.notes} onChange={e=>setH(x=>({...x,notes:e.target.value}))} placeholder="e.g. ship to shop, call on arrival" style={inp}/></div>
+    </div>
+    <div style={{...cardS,marginBottom:12}}>
+      <div style={{display:"flex",gap:8,marginBottom:8}}>
+        <input value={q} onChange={e=>setQ(e.target.value)} placeholder="🔍 Search parts…" style={{...inp,flex:1}}/>
+        <button onClick={fillSuggested} title={`Fills in parts short for ${forJob?"this job":"open jobs"} and parts below reorder level (enough to get back to 2× reorder)${h.vendor.trim()?" — only this vendor's parts":""}`} style={{...primBtn,width:"auto",padding:"8px 12px",borderRadius:10,fontSize:12.5,background:T.teal,color:"#000"}}>✨ Fill suggested</button>
+      </div>
+      <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:6}}>
+        {chip("order","On order",onOrder,T.teal)}{chip("all","All parts",null,T.sub)}{chip("short",forJob?"Short for job":"Short",shortN,T.red)}{chip("reorder","Below reorder",reorderN,T.yellow)}
+      </div>
+      {!stock&&<Spinner/>}
+      {stock&&!items.length&&<div style={{fontSize:12,color:T.muted,padding:"10px 0"}}>No parts in inventory yet — add parts below by typing them in.</div>}
+      {list.map(i=>{const o=calc[i.id]||{onHand:0,available:0};const n=needFor(i.id);const has=(parseFloat(qty[i.id])||0)>0;return(
+        <div key={i.id} style={{display:"flex",alignItems:"center",gap:8,padding:"9px 0",borderBottom:`1px solid ${T.border}`,opacity:has||view!=="all"?1:0.8}}>
+          <div style={{flex:1,minWidth:0}}>
+            <div style={{fontSize:13,fontWeight:800,color:T.orange}}>{i.part_number} <span style={{fontSize:11,fontWeight:500,color:T.muted}}>· {i.unit||"ea"}{i.bin_location?` · Bin ${i.bin_location}`:""}{i.vendor?` · ${i.vendor}`:""}</span></div>
+            {i.description&&<div style={{fontSize:11.5,color:T.sub}}>{i.description}</div>}
+            <div style={{fontSize:11,marginTop:2}}><span style={{color:T.muted}}>On hand <b style={{color:T.text}}>{o.onHand}</b></span>
+              {n.short>0&&<span style={{color:T.red}}> · short {n.short}{forJob?" for this job":" for open jobs"}</span>}
+              {n.short<=0&&n.reorder&&<span style={{color:T.yellow}}> · below reorder ({o.reorder})</span>}</div>
+            {has&&<input value={lineNotes[i.id]||""} onChange={e=>setLineNotes(m=>({...m,[i.id]:e.target.value}))} placeholder="line note (optional)" style={{...inp,padding:"4px 8px",fontSize:11.5,marginTop:4}}/>}
+          </div>
+          <input type="number" min="0" value={qty[i.id]||""} onChange={e=>setQty(m=>({...m,[i.id]:e.target.value}))} placeholder="—" style={{...inp,width:68,textAlign:"center",fontWeight:900,fontSize:14,padding:"7px 4px",borderColor:has?T.teal:T.border}}/>
+        </div>);})}
+      {stock&&list.length===0&&items.length>0&&<div style={{fontSize:12,color:T.muted,padding:"10px 0"}}>{view==="order"?"Nothing on this order yet — type quantities, or tap Fill suggested.":"Nothing here."}</div>}
+      {extra.map((x,ix)=>(<div key={x.k} style={{display:"grid",gridTemplateColumns:"1fr 1.6fr 60px 68px 28px",gap:6,padding:"8px 0",borderBottom:`1px solid ${T.border}`,alignItems:"center"}}>
+        <input value={x.part_number} onChange={e=>setExtra(a=>a.map((y,j)=>j===ix?{...y,part_number:e.target.value}:y))} placeholder="Part #" style={{...inp,padding:"6px 8px",fontSize:12}}/>
+        <input value={x.description} onChange={e=>setExtra(a=>a.map((y,j)=>j===ix?{...y,description:e.target.value}:y))} placeholder="Description (not in inventory)" style={{...inp,padding:"6px 8px",fontSize:12}}/>
+        <select value={x.unit} onChange={e=>setExtra(a=>a.map((y,j)=>j===ix?{...y,unit:e.target.value}:y))} style={{...inpSel,padding:"6px 4px",fontSize:12}}>{["ea","ft","in","lb","kg","gal","box","roll","sheet"].map(u=><option key={u}>{u}</option>)}</select>
+        <input type="number" value={x.qty} onChange={e=>setExtra(a=>a.map((y,j)=>j===ix?{...y,qty:e.target.value}:y))} placeholder="Qty" style={{...inp,textAlign:"center",fontWeight:900,padding:"6px 4px",borderColor:T.teal}}/>
+        <button onClick={()=>setExtra(a=>a.filter((_,j)=>j!==ix))} style={{background:"none",border:"none",color:T.red,cursor:"pointer",fontSize:15}}>✕</button>
+      </div>))}
+      <button onClick={()=>setExtra(a=>[...a,{k:"x"+Date.now(),part_number:"",description:"",unit:"ea",qty:"",notes:""}])} style={{...ghostBtn,width:"100%",textAlign:"center",fontSize:12,marginTop:8}}>+ Add a part that's not in inventory</button>
+      <div style={{fontSize:10.5,color:T.muted,marginTop:6}}>Typed-in parts are added to inventory when they're received.</div>
+    </div>
+    <div style={{display:"flex",gap:8}}>
+      <button onClick={()=>save(false)} disabled={saving} style={{...ghostBtn,flex:1,textAlign:"center"}}>{order&&order.status!=="draft"?"Save":"Save draft"}</button>
+      <button onClick={()=>save(true)} disabled={saving} style={{...primBtn,flex:2,borderRadius:10,background:T.orange,color:"#000"}}>{saving?"Saving…":order&&order.status!=="draft"?"🖨️ Save & print":"🖨️ Mark ordered & print"}</button>
+    </div>
+    {order&&<button onClick={del} style={{...ghostBtn,width:"100%",textAlign:"center",color:T.red,borderColor:T.red+"60",marginTop:8,fontSize:12}}>🗑️ Delete this order</button>}
+  </div>);
+}
+
 /* The Inventory tab on the Manufacturing page. */
 function ShopInventoryTab({user,onErr,onOpenJob}){
+  const [invView,setInvView]=useState("parts");   // parts | orders
+  const toggle=<div style={{display:"flex",background:T.surface,borderRadius:10,padding:3,marginBottom:12,gap:3}}>{[["parts","📦 Parts"],["orders","🧾 Parts Orders"]].map(([id,l])=><button key={id} onClick={()=>setInvView(id)} style={{flex:1,padding:"7px",background:invView===id?T.orange:"none",color:invView===id?"#000":T.muted,border:"none",borderRadius:8,fontSize:12.5,fontWeight:800,cursor:"pointer",fontFamily:"inherit"}}>{l}</button>)}</div>;
+  if(invView==="orders")return <div>{toggle}<PartsOrdersPanel user={user} onErr={onErr}/></div>;
+  return <div>{toggle}<ShopInventoryParts user={user} onErr={onErr} onOpenJob={onOpenJob}/></div>;
+}
+function ShopInventoryParts({user,onErr,onOpenJob}){
   const [d,setD]=useState(null);const [loading,setLoading]=useState(true);const [missing,setMissing]=useState(false);
   const [q,setQ]=useState("");const [open,setOpen]=useState(null);const [view,setView]=useState("all"); // all | short | reorder
   const [showRecv,setShowRecv]=useState(false);const [showNew,setShowNew]=useState(false);const [saving,setSaving]=useState(false);
@@ -17348,7 +17662,7 @@ function ManufacturingJobDetail({job:jobProp,user,onBack,onSelectPart,onJobChang
 
       {/* Tabs */}
       <div style={{display:"flex",background:T.surface,borderBottom:`1px solid ${T.border}`,overflowX:"auto",WebkitOverflowScrolling:"touch"}}>
-        {[["overview","📊 Overview"],["time","⏱️ Time"],["daily","📝 Daily Reports"],["received","📦 Parts & Stock"],["assembly","🏭 Assembly Log"],["qc","✅ QC"],["shipping","📤 Shipping Log"],["docs","📁 Docs"],["report","📈 Report"],...(canMfg(user,"billing")?[["billing","💰 Billing"]]:[])].map(([id,label])=>(
+        {[["overview","📊 Overview"],["time","⏱️ Time"],["daily","📝 Daily Reports"],["received","📦 Parts & Stock"],["assembly","🏭 Assembly Log"],["qc","✅ QC"],["shipping","📤 Shipping Log"],["orders","🧾 Parts Orders"],["docs","📁 Docs"],["report","📈 Report"],...(canMfg(user,"billing")?[["billing","💰 Billing"]]:[])].map(([id,label])=>(
           <button key={id} onClick={()=>setTab(id)} style={{flex:"1 0 auto",padding:"12px 8px",background:"none",border:"none",borderBottom:`3px solid ${tab===id?T.purple:"transparent"}`,color:tab===id?T.purple:T.muted,fontSize:11,fontWeight:700,cursor:"pointer",fontFamily:"inherit",whiteSpace:"nowrap"}}>
             {label}
           </button>
@@ -17370,6 +17684,8 @@ function ManufacturingJobDetail({job:jobProp,user,onBack,onSelectPart,onJobChang
         {!loading&&tab==="docs"&&<MfgDocsTab job={job} user={user} canAdmin={canAdmin} onErr={m=>setFormErr(m)}/>}
 
         {!loading&&tab==="daily"&&<MfgDailyReportsTab job={job} user={user} onErr={m=>setFormErr(m)}/>}
+
+        {!loading&&tab==="orders"&&<PartsOrdersPanel user={user} jobId={job.id} job={job} onErr={m=>setFormErr(m)}/>}
 
         {}
         {!loading&&tab==="overview"&&<>
@@ -21044,6 +21360,7 @@ function AppInner(){
   return(
     <div style={{maxWidth:shellMax(screen),margin:"0 auto",transition:"max-width 0.15s ease",fontFamily:"'DM Sans',system-ui,sans-serif",color:T.text,background:T.bg,minHeight:"100vh"}}>
       <AnnouncementBanner user={user}/>
+      <UpdateWatcher/>
       {syncMsg&&<div style={{background:T.green,color:"#000",padding:"10px 16px",fontSize:13,fontWeight:700,textAlign:"center"}}>{syncMsg}</div>}
       {err&&<div style={{background:T.red,color:"#fff",padding:"8px 16px",fontSize:12,cursor:"pointer"}} onClick={()=>setErr("")}>{err} ✕</div>}
       {!user&&restoring&&(
