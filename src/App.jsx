@@ -1657,8 +1657,8 @@ function MyHoursScreen({user,onBack,onJobs}){
                 </div>);})}
             </div>
             :<div style={{...cardS,marginBottom:12,fontSize:12,color:T.muted}}>Your PTO / vacation allowance for {yr} hasn't been set yet — ask your PM.</div>}
-          {!showReq&&<button onClick={()=>setShowReq(true)} style={{...primBtn,borderRadius:12,background:T.teal,color:"#000",marginBottom:12}}>🌴 Request Time Off</button>}
-          {showReq&&<div style={{...cardS,marginBottom:12,borderLeft:`3px solid ${T.teal}`}}>
+          <div style={{...cardS,marginBottom:12,fontSize:12,color:T.muted,lineHeight:1.5}}>🌴 Need PTO or vacation? Ask your PM — they enter it for you and it shows up here.</div>
+          {TIMEOFF_SELF_REQUEST&&showReq&&<div style={{...cardS,marginBottom:12,borderLeft:`3px solid ${T.teal}`}}>
             <div style={{fontSize:13,fontWeight:800,color:T.teal,marginBottom:10}}>🌴 Request Time Off</div>
             <div style={{display:"flex",gap:8,marginBottom:10}}>
               {Object.entries(TIME_OFF).map(([k,m])=><button key={k} onClick={()=>setReq(r=>({...r,type:k}))} style={{flex:1,padding:"10px",borderRadius:12,border:`2px solid ${req.type===k?T.teal:T.border}`,background:req.type===k?T.teal+"18":T.surface,color:req.type===k?T.teal:T.sub,fontFamily:"inherit",fontWeight:800,fontSize:13,cursor:"pointer"}}>{m.icon} {m.label}</button>)}
@@ -1692,7 +1692,7 @@ function MyHoursScreen({user,onBack,onJobs}){
                   </div>
                   <div style={{textAlign:"right",flexShrink:0}}>
                     <span style={{...pill(st==="approved"?T.green:T.yellow),fontSize:10}}>{st==="approved"?"✓ approved":"requested"}</span>
-                    {st==="pending"&&!isHol&&<div><button onClick={async()=>{if(!window.confirm("Cancel this request?"))return;setBusy(true);try{for(const x of g)await API.timeCards.remove(x.id);await Promise.all([load(),loadPortal()]);}catch(e){setErr(e.message);}setBusy(false);}} style={{marginTop:4,background:"none",border:`1px solid ${T.red}40`,borderRadius:6,padding:"2px 8px",color:T.red,fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>cancel</button></div>}
+                    {TIMEOFF_SELF_REQUEST&&st==="pending"&&!isHol&&<div><button onClick={async()=>{if(!window.confirm("Cancel this request?"))return;setBusy(true);try{for(const x of g)await API.timeCards.remove(x.id);await Promise.all([load(),loadPortal()]);}catch(e){setErr(e.message);}setBusy(false);}} style={{marginTop:4,background:"none",border:`1px solid ${T.red}40`,borderRadius:6,padding:"2px 8px",color:T.red,fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>cancel</button></div>}
                   </div>
                 </div>);})}
             </>);
@@ -1811,7 +1811,7 @@ function MyHoursScreen({user,onBack,onJobs}){
                         <div style={{fontSize:10.5,color:T.muted,marginTop:1}}>
                           {e.kind==="timeoff"?(e.status==="pending"?"waiting on your PM":"approved time off"):e.kind==="holiday"?"holiday pay":e.inAt?`${hhmm(e.inAt)} → ${hhmm(e.outAt)||"—"}`:"entered by hand"}
                           {e.kind!=="timeoff"&&e.kind!=="holiday"&&e.note?` · ${e.note}`:""}
-                          {e.kind==="timeoff"&&e.status==="pending"&&<button onClick={()=>cancelRequest(e.cardId)} disabled={busy} style={{marginLeft:8,background:"none",border:`1px solid ${T.red}40`,borderRadius:6,padding:"1px 7px",color:T.red,fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>cancel</button>}
+                          {TIMEOFF_SELF_REQUEST&&e.kind==="timeoff"&&e.status==="pending"&&<button onClick={()=>cancelRequest(e.cardId)} disabled={busy} style={{marginLeft:8,background:"none",border:`1px solid ${T.red}40`,borderRadius:6,padding:"1px 7px",color:T.red,fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>cancel</button>}
                         </div>
                       </div>
                       <div style={{textAlign:"right",flexShrink:0}}>
@@ -4569,6 +4569,8 @@ function BalanceLine({b,type,compact}){
   const color=left<=0?T.red:left<=8?T.yellow:T.teal;
   return <span>{m.icon} {m.label}: <strong style={{color}}>{fmtH(left)}h left</strong> <span style={{color:T.muted}}>of {fmtH(b[type+"_hours"])}{pend?` · ${fmtH(pend)}h requested`:""}</span></span>;
 }
+// Employees can no longer request PTO/Vacation from My Portal — PMs/Admins enter it in Time Cards.
+const TIMEOFF_SELF_REQUEST=false;
 async function createTimeOffCards({names,type,days,hours,status,user,note,division,classOf}){
   const made=[];
   for(const n of names)for(const date of days){
