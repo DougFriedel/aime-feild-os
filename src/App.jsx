@@ -1401,28 +1401,13 @@ function MyHoursScreen({user,onBack,onJobs}){
   const [notifs,setNotifs]=useState([]);
   const [printing,setPrinting]=useState(false);
   const yr=new Date().getFullYear();
-  // My Documents (files HR/PMs upload to me, or I upload: licenses, cert cards, W-4…)
-  const [docs,setDocs]=useState([]);const [docsMissing,setDocsMissing]=useState(false);const [docUp,setDocUp]=useState(false);const [docKind,setDocKind]=useState("Certification card");
-  async function loadDocs(){try{const r=await sb(`/user_documents?worker_name=eq.${encodeURIComponent(user.name)}&order=created_at.desc`,{silent:true});setDocs(r||[]);setDocsMissing(false);}catch(e){if(/user_documents/.test(String(e.message)))setDocsMissing(true);}}
-  useEffect(()=>{loadDocs();},[user.name]);
-  async function uploadDoc(file){
-    if(!file)return;setDocUp(true);
-    try{
-      const safe=file.name.replace(/[^A-Za-z0-9._-]+/g,"_");const path=`employee/${encodeURIComponent(user.name)}/${Date.now()}_${safe}`;
-      await storageUpload("documents",path,file,file.type||undefined);
-      await sb("/user_documents",{method:"POST",body:{worker_name:user.name,kind:docKind,file_name:file.name,file_url:storagePublicUrl("documents",path),uploaded_by:user.name}});
-      await loadDocs();
-    }catch(e){setErr(e.message);}
-    setDocUp(false);
-  }
-  async function deleteDoc(d){if(d.uploaded_by!==user.name){setErr("Only the person who uploaded this (or your PM) can remove it.");return;}if(!window.confirm(`Remove ${d.file_name}?`))return;try{await sb(`/user_documents?id=eq.${d.id}`,{method:"DELETE"});await loadDocs();}catch(e){setErr(e.message);}}
   // Profile
   const [prof,setProf]=useState(null);const [profSaving,setProfSaving]=useState(false);
-  useEffect(()=>{if(crew)setProf({phone:crew.phone||"",email:crew.email||"",emergency_name:crew.emergency_name||"",emergency_phone:crew.emergency_phone||"",emergency_relation:crew.emergency_relation||""});},[crew]);
+  useEffect(()=>{if(crew)setProf({phone:crew.phone||"",email:crew.email||"",emergency_contact_name:crew.emergency_contact_name||"",emergency_contact_phone:crew.emergency_contact_phone||""});},[crew]);
   async function saveProfile(){
     if(!crew)return;setProfSaving(true);
     try{await API.crew.update(crew.id,prof);setCrew(c=>({...c,...prof}));if(prof.email!==undefined)await sb(`/user_profiles?name=eq.${encodeURIComponent(user.name)}`,{method:"PATCH",body:{email:prof.email||null},silent:true}).catch(()=>{});setErr("");alert("Saved.");}
-    catch(e){setErr(/emergency_/.test(String(e.message))?"Run employee_portal_migration.sql first.":e.message);}
+    catch(e){setErr(e.message);}
     setProfSaving(false);
   }
   const [pinF,setPinF]=useState({old:"",n1:"",n2:""});const [pinBusy,setPinBusy]=useState(false);
@@ -1865,21 +1850,7 @@ function MyHoursScreen({user,onBack,onJobs}){
         </>}
 
         {tab==="certs"&&<>
-          <div style={{...cardS,marginBottom:12,borderLeft:`3px solid ${T.blue}`}}>
-            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8,gap:8,flexWrap:"wrap"}}>
-              <div style={{fontSize:13,fontWeight:800,color:T.text}}>📁 My documents</div>
-              {!docsMissing&&<div style={{display:"flex",gap:6,alignItems:"center"}}>
-                <select value={docKind} onChange={e=>setDocKind(e.target.value)} style={{...inpSel,padding:"6px 8px",fontSize:11.5,width:"auto"}}>{["Certification card","License","Safety card","Tax form","Other"].map(k=><option key={k}>{k}</option>)}</select>
-                <label style={{...ghostBtn,padding:"6px 10px",fontSize:11.5,cursor:docUp?"wait":"pointer",color:T.blue,borderColor:T.blue+"60"}}>{docUp?"Uploading…":"📎 Upload"}<input type="file" accept="image/*,.pdf" capture="environment" onChange={e=>uploadDoc(e.target.files?.[0])} disabled={docUp} style={{display:"none"}}/></label>
-              </div>}
-            </div>
-            {docsMissing&&<div style={{fontSize:12,color:T.muted}}>Document uploads aren't set up yet — ask the admin to run <code>employee_portal_migration.sql</code>.</div>}
-            {!docsMissing&&docs.length===0&&<div style={{fontSize:12,color:T.muted}}>Nothing on file yet. Snap a photo of your cert cards or licenses so your PM has them.</div>}
-            {docs.map(d=>(<div key={d.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,padding:"7px 0",borderTop:`1px solid ${T.border}`,fontSize:12.5}}>
-              <a href={d.file_url} target="_blank" rel="noreferrer" style={{color:T.blue,textDecoration:"none",minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{/\.(png|jpe?g|webp|gif)(\?|$)/i.test(d.file_url)?"🖼️":"📄"} {d.file_name}</a>
-              <span style={{fontSize:10.5,color:T.muted,flexShrink:0}}>{d.kind} · {new Date(d.created_at).toLocaleDateString()}{d.uploaded_by&&d.uploaded_by!==user.name?` · from ${d.uploaded_by}`:""}{d.uploaded_by===user.name&&<button onClick={()=>deleteDoc(d)} style={{marginLeft:6,background:"none",border:"none",color:T.red,cursor:"pointer",fontSize:12}}>🗑</button>}</span>
-            </div>))}
-          </div>
+          <EmployeeDocs workerName={user.name} user={user} canManage={false} onErr={setErr}/>
           <div style={{fontSize:11,fontWeight:700,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",margin:"4px 0 8px"}}>Certifications</div>
           {!crew&&<div style={{...cardS,textAlign:"center",padding:"26px 16px",color:T.muted}}>
             <div style={{fontSize:30,marginBottom:8}}>🎓</div>
@@ -1934,10 +1905,9 @@ function MyHoursScreen({user,onBack,onJobs}){
                 <div><label style={lbl}>Email</label><input value={prof.email} onChange={e=>setProf(x=>({...x,email:e.target.value}))} style={inp}/></div>
               </div>
               <div style={{fontSize:11,fontWeight:700,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",margin:"8px 0 6px"}}>Emergency contact</div>
-              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,marginBottom:10}}>
-                <div><label style={lbl}>Name</label><input value={prof.emergency_name} onChange={e=>setProf(x=>({...x,emergency_name:e.target.value}))} style={inp}/></div>
-                <div><label style={lbl}>Phone</label><input value={prof.emergency_phone} onChange={e=>setProf(x=>({...x,emergency_phone:e.target.value}))} style={inp}/></div>
-                <div><label style={lbl}>Relation</label><input value={prof.emergency_relation} onChange={e=>setProf(x=>({...x,emergency_relation:e.target.value}))} placeholder="spouse, parent…" style={inp}/></div>
+              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:10}}>
+                <div><label style={lbl}>Name</label><input value={prof.emergency_contact_name} onChange={e=>setProf(x=>({...x,emergency_contact_name:e.target.value}))} style={inp}/></div>
+                <div><label style={lbl}>Phone</label><input value={prof.emergency_contact_phone} onChange={e=>setProf(x=>({...x,emergency_contact_phone:e.target.value}))} style={inp}/></div>
               </div>
               <button onClick={saveProfile} disabled={profSaving} style={{...primBtn,borderRadius:10}}>{profSaving?"Saving…":"Save"}</button>
             </>}
@@ -9240,6 +9210,39 @@ function PMDashboard({onBack,user,projects:initProjects,onRefresh,onErr,embedded
   );
 }
 
+/* Files on an employee (cert cards, licenses, tax forms…). Uploads come only
+   from PMs / admins — in the Crew directory. The employee sees them read-only
+   in My Portal. */
+const DOC_KINDS=["Certification card","License","Safety card","Tax form","Other"];
+function EmployeeDocs({workerName,user,canManage,onErr}){
+  const [docs,setDocs]=useState([]);const [missing,setMissing]=useState(false);const [up,setUp]=useState(false);const [kind,setKind]=useState(DOC_KINDS[0]);
+  async function load(){try{const r=await sb(`/user_documents?worker_name=eq.${encodeURIComponent(workerName)}&order=created_at.desc`,{silent:true});setDocs(r||[]);setMissing(false);}catch(e){if(/user_documents/.test(String(e.message)))setMissing(true);}}
+  useEffect(()=>{load();},[workerName]);
+  async function upload(file){
+    if(!file)return;setUp(true);
+    try{const safe=file.name.replace(/[^A-Za-z0-9._-]+/g,"_");const path=`employee/${encodeURIComponent(workerName)}/${Date.now()}_${safe}`;
+      await storageUpload("documents",path,file,file.type||undefined);
+      await sb("/user_documents",{method:"POST",body:{worker_name:workerName,kind,file_name:file.name,file_url:storagePublicUrl("documents",path),uploaded_by:user.name}});
+      await load();}catch(e){onErr&&onErr(e.message);}
+    setUp(false);
+  }
+  async function remove(d){if(!window.confirm(`Remove ${d.file_name}?`))return;try{await sb(`/user_documents?id=eq.${d.id}`,{method:"DELETE"});await load();}catch(e){onErr&&onErr(e.message);}}
+  return(<div style={{...cardS,marginBottom:12,borderLeft:`3px solid ${T.blue}`}}>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8,gap:8,flexWrap:"wrap"}}>
+      <div style={{fontSize:12,fontWeight:700,color:T.blue,textTransform:"uppercase",letterSpacing:"1px"}}>📁 Documents</div>
+      {canManage&&!missing&&<div style={{display:"flex",gap:6,alignItems:"center"}}>
+        <select value={kind} onChange={e=>setKind(e.target.value)} style={{...inpSel,padding:"6px 8px",fontSize:11.5,width:"auto"}}>{DOC_KINDS.map(k=><option key={k}>{k}</option>)}</select>
+        <label style={{...ghostBtn,padding:"6px 10px",fontSize:11.5,cursor:up?"wait":"pointer",color:T.blue,borderColor:T.blue+"60"}}>{up?"Uploading…":"📎 Upload"}<input type="file" accept="image/*,.pdf" onChange={e=>upload(e.target.files?.[0])} disabled={up} style={{display:"none"}}/></label>
+      </div>}
+    </div>
+    {missing&&<div style={{fontSize:12,color:T.muted}}>Document storage isn't set up yet — run <code>employee_portal_migration.sql</code>.</div>}
+    {!missing&&docs.length===0&&<div style={{fontSize:12,color:T.muted}}>{canManage?"Nothing on file. Upload cert cards, licenses or forms here; the employee sees them in My Portal.":"Nothing on file. Your PM can add documents here."}</div>}
+    {docs.map(d=>(<div key={d.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,padding:"7px 0",borderTop:`1px solid ${T.border}`,fontSize:12.5}}>
+      <a href={d.file_url} target="_blank" rel="noreferrer" style={{color:T.blue,textDecoration:"none",minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{/\.(png|jpe?g|webp|gif)(\?|$)/i.test(d.file_url)?"🖼️":"📄"} {d.file_name}</a>
+      <span style={{fontSize:10.5,color:T.muted,flexShrink:0}}>{d.kind} · {new Date(d.created_at).toLocaleDateString()}{d.uploaded_by?` · ${d.uploaded_by}`:""}{canManage&&<button onClick={()=>remove(d)} style={{marginLeft:6,background:"none",border:"none",color:T.red,cursor:"pointer",fontSize:12}}>🗑</button>}</span>
+    </div>))}
+  </div>);
+}
 function CrewDirectoryScreen({onBack,user}){
   const [members,setMembers]=useState([]);const [loading,setLoading]=useState(true);const [err,setErr]=useState("");
   const [mode,setMode]=useState("list");const [active,setActive]=useState(null);const [saving,setSaving]=useState(false);
@@ -9312,6 +9315,7 @@ function CrewDirectoryScreen({onBack,user}){
       {(active.emergency_contact_name||active.emergency_contact_phone)&&<div style={{...cardS,marginBottom:12,borderLeft:`3px solid ${T.red}`}}><div style={{fontSize:12,fontWeight:700,color:T.red,textTransform:"uppercase",letterSpacing:"1px",marginBottom:10}}>🆘 Emergency Contact</div>{active.emergency_contact_name&&<div style={{fontSize:14,fontWeight:700,marginBottom:4}}>{active.emergency_contact_name}</div>}{active.emergency_contact_phone&&<a href={`tel:${active.emergency_contact_phone}`} style={{fontSize:14,color:T.red,textDecoration:"none",fontWeight:700}}>📞 {active.emergency_contact_phone}</a>}</div>}
       {(active.certifications||[]).length>0&&<div style={{...cardS,marginBottom:12}}><div style={{fontSize:12,fontWeight:700,color:T.blue,textTransform:"uppercase",letterSpacing:"1px",marginBottom:10}}>🎖️ Certifications</div>{(active.certifications||[]).map((cert,i)=>{const exp=cert.expiry?daysUntil(cert.expiry):null;const expired=exp!==null&&exp<0;const expiring=exp!==null&&exp>=0&&exp<=30;return(<div key={cert.id||i} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"8px 0",borderBottom:i<active.certifications.length-1?`1px solid ${T.border}`:"none"}}><div><div style={{fontSize:13,fontWeight:600}}>{cert.name}</div>{cert.cert_number&&<div style={{fontSize:11,color:T.muted}}>#{cert.cert_number}</div>}</div>{cert.expiry&&<span style={pill(expired?T.red:expiring?T.yellow:T.green)}>{expired?"EXPIRED":expiring?`Exp ${exp}d`:fmtDate(cert.expiry)}</span>}</div>);})}</div>}
       {active.notes&&<div style={{...cardS,marginBottom:12}}><div style={{fontSize:11,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",marginBottom:6}}>Notes</div><div style={{fontSize:14,color:T.sub,lineHeight:1.6}}>{active.notes}</div></div>}
+      <EmployeeDocs workerName={active.name} user={user} canManage={user.role==="admin"||user.role==="pm"} onErr={setErr}/>
       {can(user,"crew_directory")&&<button onClick={()=>remove(active.id)} style={{...dangerBtn,marginTop:8}}>Remove from Directory</button>}
     </div>
   );
