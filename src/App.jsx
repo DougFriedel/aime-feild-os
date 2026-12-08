@@ -18,7 +18,25 @@ class ErrorBoundary extends React.Component {
   render(){
     if(this.state.error){
       return(
-        <div style={{background:"#0D0D0F",minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",fontFamily:"system-ui,sans-serif",padding:20}}>
+        <div style={{background:"#0D0D0F",minHeight:"100vh",display:"flex",alignItems:"center",justifyContent:"center",fontFamily:"system-ui,sans-serif",padding:20}}>-- Broadcast banner messages (Admin → 📢 Broadcast). Run once in the Supabase SQL editor.
+create table if not exists app_announcements (
+  id          uuid primary key default gen_random_uuid(),
+  message     text not null,
+  level       text not null default 'info',      -- info | warning | urgent
+  show_refresh boolean not null default false,   -- shows a "Refresh now" button
+  active      boolean not null default true,
+  expires_at  timestamptz,
+  created_by  text,
+  created_at  timestamptz not null default now(),
+  ended_by    text,
+  ended_at    timestamptz
+);
+create index if not exists app_announcements_active_idx on app_announcements(active, created_at desc);
+alter table app_announcements enable row level security;
+drop policy if exists app_announcements_all on app_announcements;
+create policy app_announcements_all on app_announcements for all using (true) with check (true);
+grant select, insert, update, delete on app_announcements to anon, authenticated;
+notify pgrst, 'reload schema';
           <div style={{background:"#1A1A20",border:"1px solid #EF4444",borderRadius:16,padding:24,maxWidth:480,width:"100%"}}>
             <div style={{fontSize:24,marginBottom:8}}>⚠️</div>
             <div style={{fontSize:16,fontWeight:700,color:"#FC8181",marginBottom:8}}>App Error</div>
