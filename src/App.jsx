@@ -10567,7 +10567,7 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
   const balYear=parseInt((toDate||today()).slice(0,4))||new Date().getFullYear();
   const [bal,setBal]=useState({missing:false,by:{}});
   const [balEdit,setBalEdit]=useState(null);   // {worker,pto,vacation}
-  async function loadBalances(){try{setBal(await loadTimeOffBalances(balYear,null));}catch(e){}}
+  async function loadBalances(){try{setBal(await loadTimeOffBalances(balYear,canEdit?null:[user.name]));}catch(e){}}  // crew/foremen only ever load their own balance
   useEffect(()=>{loadBalances();},[balYear,cards.length]);
   async function saveBalance(){
     const cur=bal.by[balEdit.worker];const body={worker_name:balEdit.worker,year:balYear,pto_hours:balEdit.pto===""?null:parseFloat(balEdit.pto)||0,vacation_hours:balEdit.vacation===""?null:parseFloat(balEdit.vacation)||0,set_by:user.name,set_at:new Date().toISOString()};
@@ -11017,7 +11017,7 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
                 </>);})()}
             </div>
             {open&&<div style={{marginTop:10,paddingTop:10,borderTop:`1px solid ${T.border}`}}>
-              {(()=>{const b=bal.by[w.name];const ed=balEdit&&balEdit.worker===w.name;return(
+              {(canEdit||w.name===user.name)&&(()=>{const b=bal.by[w.name];const ed=balEdit&&balEdit.worker===w.name;return(
                 <div style={{display:'flex',alignItems:'center',gap:16,background:T.bg,border:`1px solid ${T.border}`,borderRadius:10,padding:'8px 12px',marginBottom:8,fontSize:12.5,flexWrap:'wrap'}}>
                   <span style={{fontSize:10,letterSpacing:'1px',textTransform:'uppercase',color:T.muted,fontWeight:800}}>{balYear} time off</span>
                   {!ed&&<><BalanceLine b={b} type="pto"/><BalanceLine b={b} type="vacation"/>
