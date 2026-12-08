@@ -3047,7 +3047,7 @@ function AnnouncementBanner({user}){
           <div style={{fontSize:13.5,fontWeight:800,color:L.color,whiteSpace:"pre-wrap"}}>{a.message}</div>
           <div style={{fontSize:10.5,color:T.muted,marginTop:2}}>{a.created_by||"Admin"} · {new Date(a.created_at).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})}</div>
         </div>
-        {a.show_refresh&&<button onClick={()=>window.location.reload()} style={{...primBtn,width:"auto",padding:"7px 14px",borderRadius:9,fontSize:12.5,background:L.color,color:"#000"}}>↻ Refresh now</button>}
+        {a.show_refresh&&<button onClick={()=>{hide(a.id);window.location.reload();}} style={{...primBtn,width:"auto",padding:"7px 14px",borderRadius:9,fontSize:12.5,background:L.color,color:"#000"}}>↻ Refresh now</button>}
         {a.level!=="urgent"&&<button onClick={()=>hide(a.id)} title="Hide this message" style={{...ghostBtn,padding:"5px 9px",fontSize:12}}>✕</button>}
       </div>);})}
   </div>);
