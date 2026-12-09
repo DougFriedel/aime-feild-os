@@ -715,6 +715,7 @@ const EQUIP_LIST_MECHANICAL=[
   {name:"HEPA Vacuum",rate:100,unit:"Days"},
   {name:"Holiday Detector / Pipe Jeep",rate:72,unit:"Days"},
   {name:"Hydraulic Torque",rate:200,unit:"Days"},
+  {name:"Flange Spreader",rate:100,unit:"Days"},
   {name:"German Air Saw (plus Blades)",rate:125,unit:"Days"},
   {name:"Hydrotest / Pressure Test Equipment",rate:200,unit:"Days"},
   {name:"Jack Hammer",rate:72,unit:"Days"},
