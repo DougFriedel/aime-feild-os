@@ -2986,6 +2986,7 @@ function ActivityScreen({user,onBack,embedded}){
    Admins see a banner on the home screen naming any that are missing, so the
    app can't silently run ahead of the database again. */
 const REQUIRED_MIGRATIONS=[
+  {table:"estimates",col:"markup_paint",file:"paint_markup_migration.sql",why:"markup on Paint in estimates"},
   {table:"mfg_parts_orders",col:"needed_by",file:"parts_orders_migration.sql",why:"Manufacturing parts orders"},
   {table:"app_announcements",col:"show_refresh",file:"app_announcements_migration.sql",why:"broadcast banner messages"},
   {table:"time_cards",col:"source_id",file:"time_cards_follow_report_migration.sql",why:"daily report / T&M hours onto time cards"},
@@ -13210,7 +13211,7 @@ function ProposalTab({bid,user,onErr,onSaved}){
         markup_equip_rented:bid.markup_equip_rented??12,markup_equipment:bid.markup_equipment??12,
         markup_labor:bid.markup_labor??0,markup_sub:bid.markup_sub??10,
         // Travel and per diem are usually passed through at cost.
-        markup_travel:bid.markup_travel??0,markup_perdiem:bid.markup_perdiem??0};
+        markup_travel:bid.markup_travel??0,markup_perdiem:bid.markup_perdiem??0,markup_paint:bid.markup_paint??0};
       const cat={};
       (lines||[]).forEach(l=>{
         const qty=qtyFor(l), wpu=weightOf(l);
@@ -13838,6 +13839,7 @@ const MARKUP_KEY={
   Subcontractor:"markup_sub",
   Travel:"markup_travel",
   "Per Diem":"markup_perdiem",
+  Paint:"markup_paint",
 };
 
 function EstimatingTab({bid,user,onErr,onTotal,onRates}){
@@ -13859,6 +13861,7 @@ function EstimatingTab({bid,user,onErr,onTotal,onRates}){
     markup_sub:bid.markup_sub??10,
     markup_travel:bid.markup_travel??0,
     markup_perdiem:bid.markup_perdiem??0,
+    markup_paint:bid.markup_paint??0,
     overhead_pct:bid.overhead_pct??5,
     tax_pct:bid.tax_pct??0,
     tax_on:bid.tax_on||"Materials",
@@ -14008,14 +14011,22 @@ function EstimatingTab({bid,user,onErr,onTotal,onRates}){
   async function saveRates(){
     setSaving(true);
     try{ await API.estimates.update(bid.id,{...rates,updated_at:new Date().toISOString()}); setRatesDirty(false); onRates&&onRates(rates); }
-    catch(e){onErr&&onErr(e.message);}
+    catch(e){
+      if(/markup_paint/.test(String(e.message))){
+        // Column not added yet — save everything else so nothing is lost.
+        try{const {markup_paint,...rest}=rates;await API.estimates.update(bid.id,{...rest,updated_at:new Date().toISOString()});setRatesDirty(false);onRates&&onRates(rates);}catch(e2){}
+        onErr&&onErr("Paint markup didn't save — run paint_markup_migration.sql in Supabase, then save again.");
+      }else onErr&&onErr(e.message);
+    }
     setSaving(false);
   }
   async function pushTotalToBid(){
     setSaving(true);
     try{
       // Save any unsaved rates with the total, so the Proposal tab works from the same numbers.
-      await API.estimates.update(bid.id,{...(ratesDirty?rates:{}),total_sales:estimateTotal,updated_at:new Date().toISOString()});
+      const body={...(ratesDirty?rates:{}),total_sales:estimateTotal,updated_at:new Date().toISOString()};
+      try{await API.estimates.update(bid.id,body);}
+      catch(e){if(!/markup_paint/.test(String(e.message)))throw e;const {markup_paint,...rest}=body;await API.estimates.update(bid.id,rest);onErr&&onErr("Total pushed, but the paint markup didn't save — run paint_markup_migration.sql in Supabase.");}
       if(ratesDirty){setRatesDirty(false);onRates&&onRates(rates);}
       onTotal&&onTotal(estimateTotal);
     }catch(e){onErr&&onErr(e.message);}
