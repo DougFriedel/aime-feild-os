@@ -13920,6 +13920,42 @@ function EstimatingTab({bid,user,onErr,onTotal,onRates}){
     setSaving(false);
   }
 
+  /* Drag a line by its ⋮⋮ handle to reorder it within its category.
+     Pointer events, so it works with a mouse, touch screen or pen. */
+  const [drag,setDrag]=useState(null);   // {id,cat,overId,pos:"above"|"below"}
+  const dragRef=useRef(null);
+  function dragStart(e,l){
+    e.preventDefault();e.stopPropagation();
+    try{e.currentTarget.setPointerCapture(e.pointerId);}catch(_){}
+    const d={id:l.id,cat:l.category||"Other",overId:null,pos:null};dragRef.current=d;setDrag(d);
+  }
+  function dragMove(e){
+    const d=dragRef.current;if(!d)return;
+    if(e.clientY<70)window.scrollBy(0,-14);else if(e.clientY>window.innerHeight-70)window.scrollBy(0,14);
+    const el=document.elementFromPoint(e.clientX,e.clientY);const row=el&&el.closest&&el.closest("tr[data-line]");
+    if(!row||row.getAttribute("data-cat")!==d.cat)return;
+    const id=row.getAttribute("data-line");const r=row.getBoundingClientRect();
+    const pos=e.clientY<r.top+r.height/2?"above":"below";
+    if(id===d.overId&&pos===d.pos)return;
+    const n={...d,overId:id,pos};dragRef.current=n;setDrag(n);
+  }
+  async function dragEnd(){
+    const d=dragRef.current;dragRef.current=null;setDrag(null);
+    if(!d||!d.overId||d.overId===d.id)return;
+    const inCat=lines.filter(x=>(x.category||"Other")===d.cat);
+    const moving=inCat.find(x=>x.id===d.id);if(!moving)return;
+    const rest=inCat.filter(x=>x.id!==d.id);
+    let at=rest.findIndex(x=>x.id===d.overId);if(at<0)return;if(d.pos==="below")at++;
+    const order=[...rest.slice(0,at),moving,...rest.slice(at)];
+    const changed=order.map((x,i)=>({x,i})).filter(({x,i})=>x.sort_order!==i);
+    if(!changed.length)return;
+    const pos=new Map(order.map((x,i)=>[x.id,i]));
+    // Keep the overall list sorted by category, then the new order.
+    setLines(ls=>{const upd=ls.map(x=>pos.has(x.id)?{...x,sort_order:pos.get(x.id)}:x);
+      return [...upd].sort((a,b)=>String(a.category||"Other").localeCompare(String(b.category||"Other"))||((a.sort_order??0)-(b.sort_order??0)));});
+    try{await Promise.all(changed.map(({x,i})=>API.estimateLines.update(x.id,{sort_order:i})));}
+    catch(e){onErr&&onErr(e.message);load();}
+  }
   async function patchLine(l,body){
     setLines(ls=>ls.map(x=>x.id===l.id?{...x,...body}:x));
     try{ await API.estimateLines.update(l.id,body); }
@@ -14125,10 +14161,16 @@ function EstimatingTab({bid,user,onErr,onTotal,onRates}){
                       </tr>
                       {!collapsed[cat]&&byCat[cat].map(l=>{
                         const c=calc(l);
+                        const isDrag=drag&&drag.id===l.id, isOver=drag&&drag.overId===l.id&&drag.id!==l.id;
                         return(
-                          <tr key={l.id}>
+                          <tr key={l.id} data-line={l.id} data-cat={cat}
+                            style={{opacity:isDrag?0.4:1,background:isDrag?T.surface:undefined,
+                              boxShadow:isOver?(drag.pos==="above"?`inset 0 3px 0 ${T.orange}`:`inset 0 -3px 0 ${T.orange}`):undefined}}>
                             <td style={{...td,minWidth:190}}>
                               <div style={{display:"flex",alignItems:"center",gap:8}}>
+                                <span onPointerDown={e=>dragStart(e,l)} onPointerMove={dragMove} onPointerUp={dragEnd} onPointerCancel={dragEnd}
+                                  title="Drag to reorder"
+                                  style={{cursor:drag?"grabbing":"grab",color:T.muted,fontSize:14,lineHeight:1,padding:"4px 2px",touchAction:"none",userSelect:"none",flexShrink:0}}>⋮⋮</span>
                                 <span style={{width:9,height:9,borderRadius:"50%",background:l.color||"#60A5FA",flexShrink:0}}/>
                                 <input defaultValue={l.name??""} type="text"
                                   onBlur={e=>{const v=e.target.value.trim();
