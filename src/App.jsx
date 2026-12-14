@@ -10578,7 +10578,7 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
   // the home PM sees the whole week, but approved over there.
   // A holiday card has no job, so it belongs with the worker: show it wherever
   // that worker's week is shown (an admin's card may carry another division).
-  const isOurs=(c)=>!division||cardDiv(c)===division||(isPaidNotWorked(c)&&(ourCrewNames.has(c.worker_name)||c.worker_name===user?.name));
+  const isOurs=(c)=>!division||cardDiv(c)===division||(isPaidNotWorked(c)&&(c.division===division||ourCrewNames.has(c.worker_name)||c.worker_name===user?.name));   // holiday/PTO/vacation added from this division always show here
   const ourCrewNames=useMemo(()=>{const s=new Set();cards.forEach(c=>{if(cardDiv(c)===division&&!isPaidNotWorked(c))s.add(c.worker_name);});profiles.forEach(p=>{if(p.division===division)s.add(p.name);});return s;},[cards,profiles,projects,division]);
   // Our crew = profile in this division, or anyone with a card on one of our jobs in range.
   const ourCrew=useMemo(()=>{const s=new Set();cards.forEach(c=>{if(cardDiv(c)===division)s.add(c.worker_name);});profiles.forEach(p=>{if(p.division===division)s.add(p.name);});return s;},[cards,profiles,projects,division]);
