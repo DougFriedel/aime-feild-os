@@ -1827,7 +1827,7 @@ function MyHoursScreen({user,onBack,onJobs}){
                           {e.kind==="timeoff"&&e.status==="pending"&&<span style={{fontSize:9,color:T.yellow,marginLeft:6,textTransform:"uppercase"}}>requested</span>}
                         </div>
                         <div style={{fontSize:10.5,color:T.muted,marginTop:1}}>
-                          {e.kind==="timeoff"?(e.status==="pending"?"waiting on your PM":"approved time off"):e.kind==="holiday"?"holiday pay":e.inAt?`${hhmm(e.inAt)} → ${hhmm(e.outAt)||"—"}`:"entered by hand"}
+                          {e.kind==="timeoff"?(e.status==="pending"?"waiting on your PM":"approved time off"):e.kind==="holiday"?"holiday pay":e.inAt?`${hhmm(e.inAt)} → ${hhmm(e.outAt)||"—"}`:(e.src==="daily"||e.src==="report")?"from daily report":e.src==="tm"?"from T&M ticket":e.src==="shop"?"shop labor":"added by your PM"}
                           {e.kind!=="timeoff"&&e.kind!=="holiday"&&e.note?` · ${e.note}`:""}
                           {TIMEOFF_SELF_REQUEST&&e.kind==="timeoff"&&e.status==="pending"&&<button onClick={()=>cancelRequest(e.cardId)} disabled={busy} style={{marginLeft:8,background:"none",border:`1px solid ${T.red}40`,borderRadius:6,padding:"1px 7px",color:T.red,fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>cancel</button>}
                         </div>
@@ -2187,18 +2187,24 @@ function ApInvoicePicker({project,user,exclude,sourceId,onPick,onClose}){
       .catch(e=>{setErr(e.message);setRows([]);});
   },[project.id]);
   const ex=new Set(exclude||[]);
-  const list=(rows||[]).filter(r=>!ex.has(r.id)&&!(r.billing_status==="billed"&&r.billed_source_id!==sourceId)&&r.billing_status!=="not_billable")
+  // Only invoices with final approval can be billed to the customer. One
+  // already on this report/ticket still shows so it can be seen there.
+  const okStatus=r=>AP_BILLABLE_STATUSES.includes(r.status)||r.billed_source_id===sourceId;
+  const list=(rows||[]).filter(r=>okStatus(r)&&!ex.has(r.id)&&!(r.billing_status==="billed"&&r.billed_source_id!==sourceId)&&r.billing_status!=="not_billable")
     .filter(r=>{const s=q.trim().toLowerCase();return !s||[r.vendor,r.invoice_no,r.description,r.notes].some(v=>String(v||"").toLowerCase().includes(s));});
   const billedElsewhere=(rows||[]).filter(r=>r.billing_status==="billed"&&r.billed_source_id!==sourceId&&!ex.has(r.id)).length;
+  const awaitingApproval=(rows||[]).filter(r=>!okStatus(r)&&!ex.has(r.id)&&r.billing_status!=="not_billable").length;
   return(
     <div onClick={onClose} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.8)",zIndex:320,display:"flex",alignItems:"flex-end",justifyContent:"center"}}>
       <div onClick={e=>e.stopPropagation()} style={{background:T.card,borderRadius:"20px 20px 0 0",padding:"18px 16px 32px",width:"100%",maxWidth:560,maxHeight:"88vh",overflowY:"auto",border:`1px solid ${T.border}`}}>
         <div style={{fontSize:16,fontWeight:900,color:T.text,marginBottom:2}}>🧾 Vendor invoices in Accounting</div>
-        <div style={{fontSize:11.5,color:T.muted,marginBottom:12,lineHeight:1.5}}>Not-yet-billed invoices in the {project._mfg?"Manufacturing":project.division} division (and any with no division). Picking one adds it as a line, ties it to {project.name}, and marks it <b>Billed</b> when you save.</div>
+        <div style={{fontSize:11.5,color:T.muted,marginBottom:12,lineHeight:1.5}}>Fully approved, not-yet-billed invoices in the {project._mfg?"Manufacturing":project.division} division (and any with no division). Picking one adds it as a line, ties it to {project.name}, and marks it <b>Billed</b> when you save.</div>
         <input value={q} onChange={e=>setQ(e.target.value)} placeholder="Search vendor or invoice #…" style={{...inp,marginBottom:10}} autoFocus/>
         {rows===null&&<Spinner/>}
         {err&&<div style={{color:T.red,fontSize:12,marginBottom:8}}>{err}</div>}
         {rows!==null&&list.length===0&&<div style={{textAlign:"center",color:T.muted,fontSize:12,padding:"20px 0"}}>{q?"No invoices match.":"No invoices waiting to be billed on this job."}{billedElsewhere?<div style={{marginTop:4}}>{billedElsewhere} already on another report or ticket.</div>:null}</div>}
+        {rows!==null&&awaitingApproval>0&&<div style={{fontSize:11.5,color:T.yellow,background:T.yellow+"14",border:`1px solid ${T.yellow}40`,borderRadius:10,padding:"8px 12px",marginBottom:8,lineHeight:1.5}}>
+          ⏳ {awaitingApproval} invoice{awaitingApproval!==1?"s":""} still waiting on PM or final approval ({AP_FINAL_APPROVER}) — {awaitingApproval!==1?"they show":"it shows"} up here once fully approved.</div>}
         {list.map(r=>{const st=AP_STATUS[r.status]||{l:r.status,c:T.muted};return(
           <div key={r.id} style={{...cardS,padding:"10px 12px",marginBottom:6,display:"flex",justifyContent:"space-between",alignItems:"center",gap:10}}>
             <div style={{minWidth:0}}>
@@ -2907,7 +2913,7 @@ const RL_REPORTS=[
        const billed=inv.reduce((s,i)=>s+sign(i)*rlNum(i.total),0);
        const paid=inv.filter(i=>i.status==="paid").reduce((s,i)=>s+sign(i)*rlNum(i.total),0);
        const coAmt=cos.filter(c=>c.project_id===p.id&&c.status==="Approved").reduce((s,c)=>s+rlNum(c.amount),0);
-       const contractVal=rlNum(p.contract_value)+coAmt;
+       const contractVal=contract?rlNum(p.contract_value)+coAmt:rlNum(p.estimated_budget);   // T&M jobs: the estimated budget
        const unbilledTM=contract?null:pr.filter(r=>["approved","signed","certified"].includes(r.status)&&!r.invoiced).reduce((s,r)=>s+reportTotals(r,div).grand+(r.subcontractors||[]).reduce((a,x)=>a+subLineTotal(x),0),0)
          +tms.filter(t=>t.project_id===p.id&&t.status!=="void"&&t.status!=="draft"&&!t.invoiced).reduce((s,t)=>s+rlNum(t.grand_total),0)
          +aps.filter(a=>a.project_id===p.id&&apBillState(a)==="unbilled").reduce((s,a)=>s+rlNum(a.amount),0);
@@ -2915,7 +2921,7 @@ const RL_REPORTS=[
          contract:contractVal||null,cos:coAmt||null,work,billed,paid,owed:billed-paid,
          left:contractVal?contractVal-billed:null,unbilled:unbilledTM,pct:contractVal?billed/contractVal:null};
      });
-     return{columns:[{k:"job",l:"Job"},{k:"division",l:"Division"},{k:"type",l:"Type"},{k:"customer",l:"Customer"},{k:"contract",l:"Contract + COs",t:"money"},{k:"cos",l:"Approved COs",t:"money"},
+     return{columns:[{k:"job",l:"Job"},{k:"division",l:"Division"},{k:"type",l:"Type"},{k:"customer",l:"Customer"},{k:"contract",l:"Contract + COs / budget",t:"money"},{k:"cos",l:"Approved COs",t:"money"},
        {k:"work",l:"Work done (billing value)",t:"money"},{k:"billed",l:"Billed",t:"money"},{k:"pct",l:"% billed",t:"pct"},{k:"paid",l:"Paid",t:"money"},{k:"owed",l:"Owed to us",t:"money"},
        {k:"left",l:"Left to bill (contract)",t:"money"},{k:"unbilled",l:"Unbilled work (T&M)",t:"money"}],rows,
        note:"Work done is the value of daily reports, T&M tickets and approved vendor invoices at your billing rates — not payroll cost. True profit needs actual labor cost, which the app doesn't track yet."};
@@ -3841,7 +3847,7 @@ function DivisionScreen({user,projects,onSelect,onLogout,onCrew,onDash,onTimeCar
           cursor:"pointer",fontFamily:"inherit"}}>
           <div style={{textAlign:"left"}}>
             <div style={{fontSize:15,fontWeight:800,color:T.blue}}>👤 My Portal</div>
-            <div style={{fontSize:11.5,color:T.muted,marginTop:2}}>Today, my hours, time off, alerts, certifications</div>
+            <div style={{fontSize:11.5,color:T.muted,marginTop:2}}>Today, my hours, alerts, certifications</div>
           </div>
           <span style={{color:T.blue,fontSize:18,flexShrink:0}}>→</span>
         </button>
@@ -13270,7 +13276,7 @@ function BidDetail({bidId,user,onBack,onChanged,backLabel}){
           <button onClick={()=>setAttachJob(true)} title="Link this estimate to one or more jobs"
             style={{...ghostBtn,padding:"8px 12px",fontSize:11.5,flexShrink:0}}>🔗 {converted?"Jobs":"Attach to job"}</button>
           {canConvert&&!converted&&<button onClick={()=>setConvert(true)} title={primaryEst&&primaryEst.id!==bid.id?`Builds the job from the ★ primary estimate: ${primaryEst.estimate_label||"Estimate 1"}`:undefined}
-            style={{...primBtn,padding:"8px 14px",borderRadius:8,fontSize:11.5,background:T.green,color:"#000",flexShrink:0}}>
+            style={{...primBtn,width:"auto",whiteSpace:"nowrap",padding:"8px 14px",borderRadius:8,fontSize:11.5,background:T.green,color:"#000",flexShrink:0}}>
             🚀 Make it a Job{primaryEst&&primaryEst.id!==bid.id?" ★":""}
           </button>}
           <select value={bid.status||"estimating"} onChange={async e=>{
@@ -26720,7 +26726,7 @@ function TMTicketList({project,user,onOpen,onNew}){
   const shownTix=(tmView==="archived"?archivedTix:live)
     .filter(t=>!custFilter||t.customer===custFilter);
   const customers=[...new Set(tickets.map(t=>t.customer).filter(Boolean))].sort();
-  const total=shownTix.reduce((s,t)=>s+(t.grand_total||0),0);
+  const total=shownTix.reduce((s,t)=>s+(parseFloat(t.grand_total)||0),0);
 
   async function setArchived(id,archived){
     setTickets(ts=>ts.map(t=>t.id===id?{...t,archived}:t));
