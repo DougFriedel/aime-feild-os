@@ -306,12 +306,29 @@ async function extractInvoice(att){
   }
   return await res.json();
 }
-async function storageRemove(bucket,path){
+/* Deleting a file moves it into a _trash/ folder (Admin → 🗑️ Trash keeps it
+   for 60 days). If the trash isn't set up or the move isn't allowed, the file
+   is deleted the old way. */
+async function storageRemoveNow(bucket,path){
   const res=await fetch(`${SUPA_URL}/storage/v1/object/${bucket}/${path}`,{
     method:"DELETE",
     headers:{apikey:SUPA_KEY,Authorization:`Bearer ${SUPA_KEY}`},
   });
   if(!res.ok&&res.status!==404)throw new Error((await res.text())||`Delete failed (${res.status})`);
+}
+async function storageMove(bucket,from,to){
+  const res=await fetch(`${SUPA_URL}/storage/v1/object/move`,{method:"POST",
+    headers:{apikey:SUPA_KEY,Authorization:`Bearer ${SUPA_KEY}`,"Content-Type":"application/json"},
+    body:JSON.stringify({bucketId:bucket,sourceKey:from,destinationKey:to})});
+  if(!res.ok)throw new Error((await res.text())||`Move failed (${res.status})`);
+}
+async function storageRemove(bucket,path){
+  if(!path||String(path).startsWith("_trash/"))return storageRemoveNow(bucket,path);
+  const trashPath=`_trash/${Date.now()}_${Math.random().toString(36).slice(2,7)}/${path}`;
+  try{await storageMove(bucket,path,trashPath);}
+  catch(e){return storageRemoveNow(bucket,path);}       // can't move → old behaviour
+  try{await rpc("trash_add_file",{p_bucket:bucket,p_path:path,p_trash_path:trashPath,p_by:CURRENT_USER||"unknown"});}
+  catch(e){await storageRemoveNow(bucket,trashPath).catch(()=>{});}   // trash not set up → really delete
 }
 
 // Wider shell on desktop for list and dashboard screens only. maxWidth is a cap,
@@ -2802,7 +2819,7 @@ function AdminScreen({user,projects,onBack}){
   const [tab,setTab]=useState(can(user,"manage_users")?"users":"reports");
   const [building,setBuilding]=useState(null);   // "daily" | "tm"
   const [activeReport,setActiveReport]=useState(null);const [activeProject,setActiveProject]=useState(null);
-  const tabs=[...(can(user,"manage_users")?[["users","👤 Users"]]:[]),...(can(user,"custom_reports")?[["reports","📄 Report Builder"]]:[]),...(can(user,"view_dashboard")?[["activity","🕓 Activity"]]:[]),...(user.role==="admin"?[["broadcast","📢 Broadcast"]]:[])];
+  const tabs=[...(can(user,"manage_users")?[["users","👤 Users"]]:[]),...(can(user,"custom_reports")?[["reports","📄 Report Builder"]]:[]),...(can(user,"view_dashboard")?[["activity","🕓 Activity"]]:[]),...(user.role==="admin"?[["broadcast","📢 Broadcast"],["trash","🗑️ Trash"]]:[])];
   if(activeReport&&activeProject)return <ReportDetail report={activeReport} project={activeProject} user={user} viewOnly onBack={()=>{setActiveReport(null);setActiveProject(null);}}/>;
   if(building==="daily")return <ReportBuilder projects={projects} user={user} onBack={()=>setBuilding(null)} onOpenReport={(r,pr)=>{setActiveReport(r);setActiveProject(pr);}}/>;
   if(building==="tm")return <TMReportBuilder projects={projects} user={user} onBack={()=>setBuilding(null)} onOpenTicket={()=>{}}/>;
@@ -2822,6 +2839,7 @@ function AdminScreen({user,projects,onBack}){
       </div>}
       {tab==="activity"&&<ActivityScreen user={user} embedded onBack={onBack}/>}
       {tab==="broadcast"&&user.role==="admin"&&<BroadcastAdmin user={user}/>}
+      {tab==="trash"&&user.role==="admin"&&<TrashAdmin user={user}/>}
     </div>);
 }
 function ActivityScreen({user,onBack,embedded}){
@@ -3031,6 +3049,138 @@ async function loadActiveAnnouncements(){
   try{return await sb(`/app_announcements?active=eq.true&or=(expires_at.is.null,expires_at.gt.${now})&order=created_at.desc&limit=5`,{silent:true})||[];}
   catch(e){return [];}
 }
+/* ── Trash bin (Admin → 🗑️ Trash) ─────────────────────────────────────────
+   Deleted rows are copied to the `trash` table by a database rule; deleted
+   files are moved to a _trash/ folder in the same bucket. Admins restore or
+   erase; anything older than TRASH_DAYS is erased automatically. */
+const TRASH_DAYS=60;
+const TRASH_NAMES={estimates:"Estimate / bid",estimate_lines:"Estimate line",estimate_items:"Estimate item",estimate_documents:"Estimate document",takeoff_items:"Takeoff item",takeoff_marks:"Takeoff mark",
+  projects:"Job",daily_reports:"Daily report",tm_tickets:"T&M ticket",time_cards:"Time card",time_card_allowances:"Allowance",time_off_balances:"Time-off allowance",
+  ap_invoices:"AP invoice",job_invoices:"Invoice",pay_apps:"Pay app",pay_app_lines:"Pay app line",sov_items:"SOV line",change_orders:"Change order",rfis:"RFI",
+  documents:"Document",document_folders:"Folder",drawings:"Drawing",drawing_markups:"Drawing markup",project_photos:"Photo",safety_logs:"Safety log",weather_logs:"Weather log",
+  subcontractors:"Subcontractor",crew_members:"Crew member",equipment_on_site:"Equipment",milestones:"Milestone",user_profiles:"User",user_documents:"Employee document",
+  hot_work_permits:"Hot work permit",pipeline_estimates:"Pipeline estimate",cost_catalog:"Catalog item",
+  mfg_jobs:"Shop job",mfg_parts:"Shop part",mfg_bom:"BOM line",mfg_inventory:"Inventory part",mfg_inventory_txns:"Inventory entry",mfg_receipts:"Receipt",
+  mfg_shipping_log:"Shipment",mfg_assembly_log:"Assembly entry",mfg_parts_orders:"Parts order",mfg_parts_order_lines:"Parts order line",mfg_packing_slips:"Packing slip",
+  mfg_ncr:"NCR",mfg_qc_checklists:"QC checklist",mfg_job_documents:"Shop document",mfg_labor:"Shop labor","storage:file":"File"};
+const trashName=(t)=>TRASH_NAMES[t]||String(t||"").replace(/_/g," ");
+function trashLabel(r){
+  const d=r.row_data||{};
+  if(r.table_name==="storage:file")return String(d.path||"").split("/").pop();
+  if(r.table_name==="time_cards")return `${d.worker_name||""} · ${d.date||""}`;
+  if(r.table_name==="daily_reports")return `${d.date||""}${d.report_no?" · #"+d.report_no:""}${d.submitted_by?" · "+d.submitted_by:""}`;
+  return d.name||d.title||d.job_number||d.invoice_number||d.file_name||d.description||d.part_number||d.vendor||d.worker_name||d.subject||d.number||(r.row_id||"").slice(0,8);
+}
+async function trashEraseFiles(rows){
+  for(const r of rows||[]){if(r.table_name!=="storage:file")continue;const d=r.row_data||{};
+    if(d.bucket&&d.trash_path){try{await storageRemoveNow(d.bucket,d.trash_path);}catch(e){}}}
+}
+async function trashAutoPurge(){
+  const rows=await rpc("trash_purge",{p_days:TRASH_DAYS,p_group:null,p_all:false});
+  await trashEraseFiles(rows);return (rows||[]).length;
+}
+// Once a day, when an admin is in the app, clear out anything past 60 days.
+function TrashAutoPurge({user}){
+  useEffect(()=>{
+    if(!user||user.role!=="admin")return;
+    const k="aime_trash_purged";const d=today();
+    try{if(localStorage.getItem(k)===d)return;}catch(e){}
+    trashAutoPurge().then(()=>{try{localStorage.setItem(k,d);}catch(e){}}).catch(()=>{});
+  },[user&&user.name]);
+  return null;
+}
+function TrashAdmin({user}){
+  const [rows,setRows]=useState([]);const [loading,setLoading]=useState(true);const [err,setErr]=useState("");const [msg,setMsg]=useState("");
+  const [q,setQ]=useState("");const [busy,setBusy]=useState("");const [open,setOpen]=useState(null);
+  async function load(){
+    setLoading(true);
+    try{await trashAutoPurge().catch(()=>{});setRows(await rpc("trash_list",{p_limit:3000})||[]);setErr("");}
+    catch(e){setErr(/trash_list|Could not find the function/i.test(String(e.message))?"The trash isn't set up yet — run trash_bin_migration.sql in Supabase.":e.message);}
+    setLoading(false);
+  }
+  useEffect(()=>{load();},[]);
+  // Group rows deleted in one action. A deleted file joins the action whose
+  // rows mention its path (e.g. the document record that pointed to it).
+  const groups=useMemo(()=>{
+    const by=new Map();
+    rows.filter(r=>r.table_name!=="storage:file").forEach(r=>{if(!by.has(r.group_id))by.set(r.group_id,{id:r.group_id,rows:[],files:[]});by.get(r.group_id).rows.push(r);});
+    const list=[...by.values()].map(g=>({...g,text:JSON.stringify(g.rows.map(r=>r.row_data))}));
+    const loose=[];
+    rows.filter(r=>r.table_name==="storage:file").forEach(f=>{const p=(f.row_data||{}).path;const g=p&&list.find(x=>x.text.includes(p));if(g)g.files.push(f);else loose.push({id:f.group_id,rows:[],files:[f],text:""});});
+    return [...list,...loose].map(g=>{const head=g.rows.slice().sort((a,b)=>a.id-b.id)[0]||g.files[0];
+      return {...g,head,at:head.deleted_at,by:head.deleted_by};}).sort((a,b)=>String(b.at).localeCompare(String(a.at)));
+  },[rows]);
+  const shown=groups.filter(g=>{const s=q.trim().toLowerCase();if(!s)return true;
+    return [trashName(g.head.table_name),trashLabel(g.head),g.by].join(" ").toLowerCase().includes(s)||g.text.toLowerCase().includes(s);});
+  const daysLeft=(at)=>Math.max(0,TRASH_DAYS-Math.floor((Date.now()-new Date(at).getTime())/86400000));
+  async function restore(g){
+    setBusy("r"+g.id);setMsg("");setErr("");
+    try{
+      let res={restored:0,left:0};
+      if(g.rows.length)res=await rpc("trash_restore",{p_group:g.id,p_by:user.name});
+      let filesBack=0,fileErr=0;
+      for(const f of g.files){const d=f.row_data||{};
+        try{await storageMove(d.bucket,d.trash_path,d.path);await rpc("trash_mark_restored",{p_id:f.id,p_by:user.name});filesBack++;}catch(e){fileErr++;}}
+      const parts=[];if(g.rows.length)parts.push(`${res.restored} record${res.restored===1?"":"s"} restored`);if(g.files.length)parts.push(`${filesBack} file${filesBack===1?"":"s"} restored`);
+      setMsg(`↩ ${trashName(g.head.table_name)} "${trashLabel(g.head)}": ${parts.join(", ")}.`+(res.left||fileErr?` ${res.left+fileErr} couldn't be restored — open it to see why.`:""));
+      await load();
+    }catch(e){setErr(e.message);}
+    setBusy("");
+  }
+  async function eraseGroup(g){
+    if(!window.confirm(`Delete "${trashLabel(g.head)}" forever? This can't be undone.`))return;
+    setBusy("d"+g.id);
+    try{
+      if(g.rows.length){const out=await rpc("trash_purge",{p_days:TRASH_DAYS,p_group:g.id,p_all:false});await trashEraseFiles(out);}
+      for(const f of g.files){const out=await rpc("trash_purge",{p_days:TRASH_DAYS,p_group:f.group_id,p_all:false});await trashEraseFiles(out);}
+      await load();
+    }catch(e){setErr(e.message);}
+    setBusy("");
+  }
+  async function emptyAll(){
+    if(!window.confirm(`Empty the trash? ${groups.length} deleted item${groups.length===1?"":"s"} will be gone for good. This can't be undone.`))return;
+    setBusy("all");
+    try{const out=await rpc("trash_purge",{p_days:TRASH_DAYS,p_group:null,p_all:true});await trashEraseFiles(out);setMsg("Trash emptied.");await load();}
+    catch(e){setErr(e.message);}
+    setBusy("");
+  }
+  const summary=(g)=>{const c={};g.rows.forEach(r=>{if(r===g.head)return;const n=trashName(r.table_name);c[n]=(c[n]||0)+1;});
+    if(g.files.length&&g.head.table_name!=="storage:file")c["File"]=(c["File"]||0)+g.files.length;
+    return Object.entries(c).map(([n,k])=>`${k} ${n.toLowerCase()}${k===1?"":"s"}`).join(" · ");};
+  return(<div style={{padding:"14px 16px 80px"}}>
+    <div style={{fontSize:12,color:T.muted,marginBottom:12,lineHeight:1.5}}>Anything deleted anywhere in the app lands here first, with who deleted it and when. Restore puts it back exactly where it was (with its line items, files and other pieces). Items are erased for good after {TRASH_DAYS} days.</div>
+    {err&&<div style={{background:T.redLow,color:T.red,borderRadius:10,padding:"8px 12px",fontSize:12.5,marginBottom:10}}>{err}</div>}
+    {msg&&<div style={{background:T.greenLow||"#0b2a17",color:T.green,borderRadius:10,padding:"8px 12px",fontSize:12.5,marginBottom:10}}>{msg}</div>}
+    <div style={{display:"flex",gap:8,marginBottom:12}}>
+      <input value={q} onChange={e=>setQ(e.target.value)} placeholder="🔍 Search what was deleted, or who deleted it…" style={{...inp,flex:1}}/>
+      <button onClick={emptyAll} disabled={!groups.length||busy==="all"} style={{...ghostBtn,color:T.red,borderColor:T.red+"60",padding:"8px 12px",fontSize:12.5,opacity:groups.length?1:0.5}}>{busy==="all"?"Emptying…":"🗑️ Empty trash"}</button>
+    </div>
+    {loading&&<Spinner/>}
+    {!loading&&!err&&!shown.length&&<div style={{textAlign:"center",padding:"36px 0",color:T.muted}}><div style={{fontSize:32,marginBottom:6}}>🗑️</div>{q?"Nothing matches.":"The trash is empty."}</div>}
+    {shown.map(g=>{const sum=summary(g);const left=daysLeft(g.at);const errs=g.rows.filter(r=>r.restore_error);return(
+      <div key={g.id} style={{...cardS,marginBottom:8,borderLeft:`3px solid ${errs.length?T.yellow:T.border}`}}>
+        <div style={{display:"flex",gap:10,alignItems:"flex-start"}}>
+          <div style={{flex:1,minWidth:0}}>
+            <div style={{fontSize:11,fontWeight:800,color:T.muted,letterSpacing:".5px",textTransform:"uppercase"}}>{trashName(g.head.table_name)}</div>
+            <div style={{fontSize:14,fontWeight:800,color:T.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{trashLabel(g.head)||"(no name)"}</div>
+            {sum&&<div style={{fontSize:11.5,color:T.sub,marginTop:2}}>+ {sum}</div>}
+            <div style={{fontSize:11,color:T.muted,marginTop:3}}>Deleted by <b style={{color:T.sub}}>{g.by||"unknown"}</b> · {new Date(g.at).toLocaleString([],{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})} · <span style={{color:left<=7?T.red:T.muted}}>erased in {left} day{left===1?"":"s"}</span></div>
+          </div>
+          <div style={{display:"flex",flexDirection:"column",gap:6,flexShrink:0}}>
+            <button onClick={()=>restore(g)} disabled={!!busy} style={{...primBtn,width:"auto",padding:"7px 12px",borderRadius:9,fontSize:12,background:T.green,color:"#000"}}>{busy==="r"+g.id?"Restoring…":"↩ Restore"}</button>
+            <button onClick={()=>setOpen(open===g.id?null:g.id)} style={{...ghostBtn,padding:"5px 10px",fontSize:11.5}}>{open===g.id?"Hide":"Details"}</button>
+          </div>
+        </div>
+        {open===g.id&&<div style={{marginTop:10,paddingTop:8,borderTop:`1px solid ${T.border}`}}>
+          {[...g.rows].sort((a,b)=>a.id-b.id).map(r=><div key={r.id} style={{fontSize:11.5,color:T.sub,padding:"3px 0"}}>
+            <b style={{color:T.muted}}>{trashName(r.table_name)}</b> · {trashLabel(r)}{r.restore_error&&<div style={{color:T.yellow,fontSize:11}}>⚠ {r.restore_error}</div>}</div>)}
+          {g.files.map(f=><div key={f.id} style={{fontSize:11.5,color:T.sub,padding:"3px 0"}}><b style={{color:T.muted}}>📄 File</b> · {(f.row_data||{}).path}</div>)}
+          <button onClick={()=>eraseGroup(g)} disabled={!!busy} style={{...ghostBtn,marginTop:8,padding:"6px 11px",fontSize:12,color:T.red,borderColor:T.red+"60"}}>{busy==="d"+g.id?"Deleting…":"Delete forever"}</button>
+        </div>}
+      </div>);})}
+  </div>);
+}
+
 const APP_LOADED_AT=Date.now();
 // Detects a new deploy by re-reading index.html (no cache) — a new build changes its script tags.
 async function fetchAppFingerprint(){
@@ -21426,6 +21576,7 @@ function AppInner(){
     <div style={{maxWidth:shellMax(screen),margin:"0 auto",transition:"max-width 0.15s ease",fontFamily:"'DM Sans',system-ui,sans-serif",color:T.text,background:T.bg,minHeight:"100vh"}}>
       <AnnouncementBanner user={user}/>
       <UpdateWatcher/>
+      <TrashAutoPurge user={user}/>
       {syncMsg&&<div style={{background:T.green,color:"#000",padding:"10px 16px",fontSize:13,fontWeight:700,textAlign:"center"}}>{syncMsg}</div>}
       {err&&<div style={{background:T.red,color:"#fff",padding:"8px 16px",fontSize:12,cursor:"pointer"}} onClick={()=>setErr("")}>{err} ✕</div>}
       {!user&&restoring&&(
