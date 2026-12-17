@@ -341,7 +341,7 @@ async function storageRemove(bucket,path){
 const ESTIMATING_OWNER="";
 const canEstimate=(u)=>!!u&&can(u,"estimating")&&(!ESTIMATING_OWNER||u.name===ESTIMATING_OWNER);
 
-const WIDE_SCREENS=new Set(["pmDashboard","timeCards","crewDirectory","userManagement","estimating","jobs","apInvoices","training"]);
+const WIDE_SCREENS=new Set(["activity","pmDashboard","timeCards","crewDirectory","userManagement","estimating","jobs","apInvoices","training"]);
 const SCREEN_MAX={estimating:1700};
 const shellMax=(screen)=>SCREEN_MAX[screen]||(WIDE_SCREENS.has(screen)?1180:480);
 
@@ -2836,12 +2836,438 @@ function AdminScreen({user,projects,onBack}){
           <button onClick={()=>setBuilding("daily")} style={{...primBtn,borderRadius:12,background:T.orange,color:"#000",fontSize:13}}>📊 Daily Reports</button>
           <button onClick={()=>setBuilding("tm")} style={{...primBtn,borderRadius:12,background:T.blue,color:"#000",fontSize:13}}>🧾 T&M Tickets</button>
         </div>
+        <div style={{height:18}}/>
+        <ReportLibrary user={user} projects={projects}/>
       </div>}
       {tab==="activity"&&<ActivityScreen user={user} embedded onBack={onBack}/>}
       {tab==="broadcast"&&user.role==="admin"&&<BroadcastAdmin user={user}/>}
       {tab==="trash"&&user.role==="admin"&&<TrashAdmin user={user}/>}
     </div>);
 }
+/* ─────────────── REPORT LIBRARY (Admin → Report Builder) ───────────────
+   One screen for every company-wide report: pick a report, set the filters,
+   run it, sort / search the table, export to Excel or print. Each report is
+   a definition in RL_REPORTS: which filters it uses and a run() that returns
+   columns + rows. Numbers are priced the same way the job screens price them. */
+const rlIso=(d)=>{const x=new Date(d);return `${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,"0")}-${String(x.getDate()).padStart(2,"0")}`;};
+const rlMonday=(d)=>{const x=new Date(d);const k=x.getDay();x.setDate(x.getDate()-(k===0?6:k-1));return x;};
+const RL_RANGES={
+  this_week:()=>{const m=rlMonday(new Date());const s=new Date(m);s.setDate(m.getDate()+6);return[rlIso(m),rlIso(s)];},
+  last_week:()=>{const m=rlMonday(new Date());m.setDate(m.getDate()-7);const s=new Date(m);s.setDate(m.getDate()+6);return[rlIso(m),rlIso(s)];},
+  this_month:()=>{const n=new Date();return[rlIso(new Date(n.getFullYear(),n.getMonth(),1)),rlIso(new Date(n.getFullYear(),n.getMonth()+1,0))];},
+  last_month:()=>{const n=new Date();return[rlIso(new Date(n.getFullYear(),n.getMonth()-1,1)),rlIso(new Date(n.getFullYear(),n.getMonth(),0))];},
+  ytd:()=>{const n=new Date();return[`${n.getFullYear()}-01-01`,rlIso(n)];},
+  last_90:()=>{const n=new Date();const s=new Date();s.setDate(n.getDate()-90);return[rlIso(s),rlIso(n)];},
+  all:()=>["",""],
+};
+const RL_RANGE_LABELS=[["this_week","This week"],["last_week","Last week"],["this_month","This month"],["last_month","Last month"],["last_90","Last 90 days"],["ytd","Year to date"],["all","All time"]];
+// Fetch every row (PostgREST hands back at most 1000 at a time).
+async function rlAll(path){
+  const out=[];const sep=path.includes("?")?"&":"?";
+  for(let off=0;off<200000;off+=1000){const page=await sb(`${path}${sep}limit=1000&offset=${off}`,{silent:true})||[];out.push(...page);if(page.length<1000)break;}
+  return out;
+}
+const rlDays=(d)=>d?Math.max(0,Math.floor((Date.now()-new Date(String(d).slice(0,10)+"T12:00:00").getTime())/86400000)):null;
+const rlNum=(v)=>parseFloat(v)||0;
+const rlInRange=(d,f)=>{const x=String(d||"").slice(0,10);if(!x)return !f.from&&!f.to;return(!f.from||x>=f.from)&&(!f.to||x<=f.to);};
+const rlDateQ=(col,f)=>`${f.from?`&${col}=gte.${f.from}`:""}${f.to?`&${col}=lte.${f.to}`:""}`;
+const rlJobName=(p)=>p?(p.name||p.job_number||"—"):"—";
+// Which projects a report covers, from the division / job filters.
+const rlProjects=(ctx,f)=>(ctx.projects||[]).filter(p=>(!f.division||p.division===f.division)&&(!f.job||p.id===f.job));
+const rlInList=(ids)=>`(${ids.join(",")})`;
+async function rlReportsFor(ids,f,cols){
+  if(!ids.length)return[];
+  const out=[];for(let i=0;i<ids.length;i+=150){out.push(...await rlAll(`/daily_reports?project_id=in.${rlInList(ids.slice(i,i+150))}${rlDateQ("date",f)}&select=${cols}`));}
+  return out.filter(r=>!r.archived&&r.status!=="archived");
+}
+async function rlCardsFor(f){return rlAll(`/time_cards?select=*${rlDateQ("date",f)}&order=date.asc`);}
+function rlCardDiv(c,ctx){if(c.project_id){const p=(ctx.projects||[]).find(x=>x.id===c.project_id);return p?p.division:null;}if(c.mfg_job_id)return"Manufacturing";return c.division||((ctx.profiles||[]).find(p=>p.name===c.worker_name)||{}).division||null;}
+
+const RL_REPORTS=[
+  /* ── MONEY ── */
+  {id:"job_summary",group:"Money",icon:"💼",label:"Job financial summary",
+   desc:"Every job: contract + approved change orders, work done to date, billed, paid, owed, and what's left to bill.",
+   filters:["division","job","active"],
+   async run(f,ctx){
+     const projs=rlProjects(ctx,f).filter(p=>!f.activeOnly||(p.status||"active")==="active");const ids=projs.map(p=>p.id);
+     const [reps,tms,aps,invs,cos]=await Promise.all([
+       rlReportsFor(ids,{},"id,project_id,status,archived,invoiced,labor,equipment,rental_equipment,materials,subcontractors"),
+       ids.length?rlAll(`/tm_tickets?project_id=in.${rlInList(ids)}&select=id,project_id,status,grand_total,invoiced`):[],
+       ids.length?rlAll(`/ap_invoices?project_id=in.${rlInList(ids)}&status=in.(${AP_BILLABLE_STATUSES.join(",")})&select=id,project_id,amount,status,billing_status`):[],
+       ids.length?rlAll(`/job_invoices?project_id=in.${rlInList(ids)}&select=id,project_id,total,status,kind,credits_invoice_id`):[],
+       ids.length?rlAll(`/change_orders?project_id=in.${rlInList(ids)}&select=id,project_id,amount,status`):[]]);
+     const rows=projs.map(p=>{
+       const div=rateDivOf(p);const contract=p.job_type==="Contract";
+       const pr=reps.filter(r=>r.project_id===p.id);
+       const work=pr.reduce((s,r)=>s+reportTotals(r,div).grand+(r.subcontractors||[]).reduce((a,x)=>a+subLineTotal(x),0),0)
+         +tms.filter(t=>t.project_id===p.id&&t.status!=="void").reduce((s,t)=>s+rlNum(t.grand_total),0)
+         +aps.filter(a=>a.project_id===p.id).reduce((s,a)=>s+rlNum(a.amount),0);
+       const inv=invs.filter(i=>i.project_id===p.id&&i.status!=="void"&&i.status!=="draft");
+       const sign=(i)=>i.kind==="credit_memo"?-1:1;
+       const billed=inv.reduce((s,i)=>s+sign(i)*rlNum(i.total),0);
+       const paid=inv.filter(i=>i.status==="paid").reduce((s,i)=>s+sign(i)*rlNum(i.total),0);
+       const coAmt=cos.filter(c=>c.project_id===p.id&&c.status==="Approved").reduce((s,c)=>s+rlNum(c.amount),0);
+       const contractVal=rlNum(p.contract_value)+coAmt;
+       const unbilledTM=contract?null:pr.filter(r=>["approved","signed","certified"].includes(r.status)&&!r.invoiced).reduce((s,r)=>s+reportTotals(r,div).grand+(r.subcontractors||[]).reduce((a,x)=>a+subLineTotal(x),0),0)
+         +tms.filter(t=>t.project_id===p.id&&t.status!=="void"&&t.status!=="draft"&&!t.invoiced).reduce((s,t)=>s+rlNum(t.grand_total),0)
+         +aps.filter(a=>a.project_id===p.id&&apBillState(a)==="unbilled").reduce((s,a)=>s+rlNum(a.amount),0);
+       return{job:rlJobName(p),division:p.division,type:contract?"Contract":"T&M",customer:p.client||"",status:p.status||"active",
+         contract:contractVal||null,cos:coAmt||null,work,billed,paid,owed:billed-paid,
+         left:contractVal?contractVal-billed:null,unbilled:unbilledTM,pct:contractVal?billed/contractVal:null};
+     });
+     return{columns:[{k:"job",l:"Job"},{k:"division",l:"Division"},{k:"type",l:"Type"},{k:"customer",l:"Customer"},{k:"contract",l:"Contract + COs",t:"money"},{k:"cos",l:"Approved COs",t:"money"},
+       {k:"work",l:"Work done (billing value)",t:"money"},{k:"billed",l:"Billed",t:"money"},{k:"pct",l:"% billed",t:"pct"},{k:"paid",l:"Paid",t:"money"},{k:"owed",l:"Owed to us",t:"money"},
+       {k:"left",l:"Left to bill (contract)",t:"money"},{k:"unbilled",l:"Unbilled work (T&M)",t:"money"}],rows,
+       note:"Work done is the value of daily reports, T&M tickets and approved vendor invoices at your billing rates — not payroll cost. True profit needs actual labor cost, which the app doesn't track yet."};
+   }},
+  {id:"unbilled",group:"Money",icon:"💸",label:"Unbilled work",
+   desc:"Approved daily reports, T&M tickets and vendor invoices that haven't been put on a customer invoice yet.",
+   filters:["dates","division","job"],defaultRange:"all",
+   async run(f,ctx){
+     const projs=rlProjects(ctx,f);const tmJobs=projs.filter(p=>p.job_type!=="Contract");const ids=tmJobs.map(p=>p.id);const byId={};projs.forEach(p=>byId[p.id]=p);
+     const [reps,tms,aps]=await Promise.all([
+       rlReportsFor(ids,f,"id,project_id,date,report_no,status,archived,invoiced,submitted_by,labor,equipment,rental_equipment,materials,subcontractors"),
+       ids.length?rlAll(`/tm_tickets?project_id=in.${rlInList(ids)}${rlDateQ("ticket_date",f)}&select=id,project_id,ticket_date,ticket_no,status,grand_total,invoiced,submitted_by`):[],
+       rlAll(`/ap_invoices?status=in.(${AP_BILLABLE_STATUSES.join(",")})&select=*`)]);
+     const rows=[];
+     reps.filter(r=>["approved","signed","certified"].includes(r.status)&&!r.invoiced).forEach(r=>{const p=byId[r.project_id];const div=rateDivOf(p);
+       rows.push({kind:"Daily report",job:rlJobName(p),division:p?.division,date:r.date,ref:r.report_no?`#${r.report_no}`:"",who:r.submitted_by||"",status:stLabel?stLabel(r.status):r.status,
+         amount:reportTotals(r,div).grand+(r.subcontractors||[]).reduce((a,x)=>a+subLineTotal(x),0),age:rlDays(r.date)});});
+     tms.filter(t=>t.status!=="void"&&t.status!=="draft"&&!t.invoiced).forEach(t=>{const p=byId[t.project_id];
+       rows.push({kind:"T&M ticket",job:rlJobName(p),division:p?.division,date:t.ticket_date,ref:t.ticket_no?`#${t.ticket_no}`:"",who:t.submitted_by||"",status:t.status,amount:rlNum(t.grand_total),age:rlDays(t.ticket_date)});});
+     aps.filter(a=>apBillState(a)==="unbilled"&&(!a.project_id||byId[a.project_id])&&(!f.division||(a.project_id?byId[a.project_id]?.division===f.division:a.division===f.division))&&(!f.job||a.project_id===f.job)&&rlInRange(a.invoice_date||a.created_at,f)).forEach(a=>{const p=byId[a.project_id];
+       rows.push({kind:"Vendor invoice",job:p?rlJobName(p):"No job",division:p?.division||a.division||"",date:String(a.invoice_date||a.created_at||"").slice(0,10),ref:`${a.vendor||""} ${a.invoice_no||""}`.trim(),who:a.assigned_pm||"",status:AP_STATUS[a.status]?.l||a.status,amount:rlNum(a.amount),age:rlDays(a.final_approved_at||a.approved_at||a.invoice_date)});});
+     rows.sort((a,b)=>String(a.job).localeCompare(String(b.job))||String(a.date).localeCompare(String(b.date)));
+     return{columns:[{k:"job",l:"Job"},{k:"division",l:"Division"},{k:"kind",l:"Type"},{k:"date",l:"Date",t:"date"},{k:"ref",l:"Ref"},{k:"who",l:"By / PM"},{k:"status",l:"Status"},{k:"amount",l:"Amount",t:"money"},{k:"age",l:"Days old",t:"days"}],rows,
+       note:"Contract jobs are billed through pay apps, so only their vendor invoices show here."};
+   }},
+  {id:"ar_aging",group:"Money",icon:"⏳",label:"Accounts receivable aging",
+   desc:"Customer invoices sent but not paid, sorted into 0–30, 31–60, 61–90 and 90+ days old.",
+   filters:["division","job"],
+   async run(f,ctx){
+     const projs=rlProjects(ctx,f);const byId={};projs.forEach(p=>byId[p.id]=p);
+     const all=await rlAll(`/job_invoices?select=id,project_id,mfg_job_id,invoice_no,invoice_date,due_date,bill_to,total,status,kind,credits_invoice_id`);
+     const credits={};all.filter(i=>i.kind==="credit_memo"&&i.status!=="void"&&i.credits_invoice_id).forEach(m=>credits[m.credits_invoice_id]=(credits[m.credits_invoice_id]||0)+rlNum(m.total));
+     const rows=all.filter(i=>i.status==="sent"&&i.kind!=="credit_memo").filter(i=>i.project_id?!!byId[i.project_id]:(!f.job&&(!f.division||f.division==="Manufacturing"))).map(i=>{
+       const p=byId[i.project_id];const amt=rlNum(i.total)-(credits[i.id]||0);const d=rlDays(i.invoice_date);
+       return{customer:i.bill_to||p?.client||"",job:p?rlJobName(p):(i.mfg_job_id?"Shop job":"—"),division:p?.division||(i.mfg_job_id?"Manufacturing":""),inv:i.invoice_no||"",date:i.invoice_date,due:i.due_date||"",days:d,
+         b0:d<=30?amt:null,b30:d>30&&d<=60?amt:null,b60:d>60&&d<=90?amt:null,b90:d>90?amt:null,amount:amt};
+     }).sort((a,b)=>b.days-a.days);
+     return{columns:[{k:"customer",l:"Customer"},{k:"job",l:"Job"},{k:"inv",l:"Invoice #"},{k:"date",l:"Invoice date",t:"date"},{k:"due",l:"Due",t:"date"},{k:"days",l:"Days old",t:"days"},
+       {k:"b0",l:"0–30",t:"money"},{k:"b30",l:"31–60",t:"money"},{k:"b60",l:"61–90",t:"money"},{k:"b90",l:"90+",t:"money"},{k:"amount",l:"Total owed",t:"money"}],rows,
+       note:"An invoice counts as unpaid while its status is Sent/Billed. Mark invoices Paid on the job's Billing tab to clear them."};
+   }},
+  {id:"ap_status",group:"Money",icon:"🧾",label:"AP invoice status",
+   desc:"Vendor invoices still in the approval chain — who each one is waiting on and for how long.",
+   filters:["dates","division","job","open"],defaultRange:"all",
+   async run(f,ctx){
+     const projs=ctx.projects||[];const byId={};projs.forEach(p=>byId[p.id]=p);
+     const all=await rlAll(`/ap_invoices?select=*&order=created_at.asc`);
+     const waitOn=(r)=>r.status==="entered"?(r.assigned_pm||"PM (unassigned)"):r.status==="pm_approved"?AP_FINAL_APPROVER:r.status==="approved"?"Accounting — add to Foundation":r.status==="processed"?"Accounting — payment":"—";
+     const since=(r)=>r.status==="entered"?r.created_at:r.status==="pm_approved"?r.approved_at:r.status==="approved"?(r.final_approved_at||r.approved_at):r.status==="processed"?(r.processed_at||r.final_approved_at):(r.paid_at||r.updated_at);
+     const rows=all.filter(r=>(!f.openOnly||["entered","pm_approved","approved","processed"].includes(r.status))&&rlInRange(r.invoice_date||r.created_at,f)
+       &&(!f.job||r.project_id===f.job)&&(!f.division||(r.project_id?byId[r.project_id]?.division:r.division)===f.division)).map(r=>({
+       vendor:r.vendor||"",inv:r.invoice_no||"",date:String(r.invoice_date||r.created_at||"").slice(0,10),amount:rlNum(r.amount),status:AP_STATUS[r.status]?.l||r.status,
+       waiting:waitOn(r),days:rlDays(since(r)),job:r.project_id?rlJobName(byId[r.project_id]):"No job",division:r.project_id?byId[r.project_id]?.division:(r.division||""),entered:r.entered_by||""}))
+       .sort((a,b)=>(b.days||0)-(a.days||0));
+     return{columns:[{k:"vendor",l:"Vendor"},{k:"inv",l:"Invoice #"},{k:"date",l:"Invoice date",t:"date"},{k:"amount",l:"Amount",t:"money"},{k:"status",l:"Status"},{k:"waiting",l:"Waiting on"},{k:"days",l:"Days waiting",t:"days"},{k:"job",l:"Job"},{k:"division",l:"Division"},{k:"entered",l:"Entered by"}],rows,
+       summaryBy:"waiting"};
+   }},
+  {id:"co_log",group:"Money",icon:"📝",label:"Change order log",
+   desc:"Every change order across jobs — amount, status, and how long the pending ones have waited.",
+   filters:["dates","division","job"],defaultRange:"ytd",
+   async run(f,ctx){
+     const projs=rlProjects(ctx,f);const byId={};projs.forEach(p=>byId[p.id]=p);const ids=projs.map(p=>p.id);
+     const cos=ids.length?await rlAll(`/change_orders?project_id=in.${rlInList(ids)}&select=*`):[];
+     const rows=cos.filter(c=>rlInRange(c.date_submitted||c.created_at,f)).map(c=>{const pend=!["Approved","Rejected"].includes(c.status);return{
+       job:rlJobName(byId[c.project_id]),division:byId[c.project_id]?.division,co:c.co_number||"",desc:String(c.description||"").slice(0,90),amount:rlNum(c.amount),status:c.status||"",
+       submitted:String(c.date_submitted||c.created_at||"").slice(0,10),approved:c.approved_date||"",by:c.approved_by||c.client_signed_by||"",waiting:pend?rlDays(c.date_submitted||c.created_at):null};})
+       .sort((a,b)=>String(b.submitted).localeCompare(String(a.submitted)));
+     return{columns:[{k:"job",l:"Job"},{k:"division",l:"Division"},{k:"co",l:"CO #"},{k:"desc",l:"Description"},{k:"amount",l:"Amount",t:"money"},{k:"status",l:"Status"},{k:"submitted",l:"Submitted",t:"date"},{k:"approved",l:"Approved",t:"date"},{k:"by",l:"Approved / signed by"},{k:"waiting",l:"Days pending",t:"days"}],rows,summaryBy:"status"};
+   }},
+  /* ── LABOR ── */
+  {id:"payroll",group:"Labor & payroll",icon:"💵",label:"Payroll summary",
+   desc:"One line per employee for the pay period: worked hours, holiday / PTO / vacation, rig and per diem days, truck and cell allowances.",
+   filters:["dates","division"],defaultRange:"last_week",
+   async run(f,ctx){
+     const cards=(await rlCardsFor(f)).filter(c=>!f.division||rlCardDiv(c,ctx)===f.division);
+     const months=[];if(f.from&&f.to){let d=new Date(f.from.slice(0,7)+"-01T12:00:00");const e=new Date(f.to.slice(0,7)+"-01T12:00:00");while(d<=e&&months.length<24){months.push(rlIso(d).slice(0,7)+"-01");d.setMonth(d.getMonth()+1);}}
+     const allow=months.length?await sb(`/time_card_allowances?month=in.(${months.join(",")})`,{silent:true}).catch(()=>[]):[];
+     const by={};const row=(n)=>by[n]=by[n]||{name:n,cls:((ctx.profiles||[]).find(p=>p.name===n)||{}).classification||"",reg:0,ot:0,trv:0,worked:0,hol:0,pto:0,vac:0,rig:0,pd:0,truck:0,cell:0,pending:0};
+     cards.forEach(c=>{const r=row(c.worker_name||"—");const reg=rlNum(c.reg_hours),ot=rlNum(c.ot_hours),tr=rlNum(c.travel_hours);const tot=rlNum(c.total_hours)||reg+ot+tr;
+       if(c.source==="holiday")r.hol+=tot;else if(c.source==="pto")r.pto+=tot;else if(c.source==="vacation")r.vac+=tot;else{r.reg+=reg;r.ot+=ot;r.trv+=tr;r.worked+=reg+ot+tr;}
+       if(c.rig_day)r.rig++;if(c.per_diem_day)r.pd++;if((c.status||"pending")!=="approved")r.pending+=tot;});
+     (allow||[]).forEach(a=>{if(!by[a.worker_name]&&f.division)return;const r=row(a.worker_name);if(a.truck)r.truck++;if(a.cell)r.cell++;});
+     const rows=Object.values(by).map(r=>({...r,paid:r.worked+r.hol+r.pto+r.vac,truck:r.truck||null,cell:r.cell||null,rig:r.rig||null,pd:r.pd||null,pending:r.pending||null})).sort((a,b)=>a.name.localeCompare(b.name));
+     return{columns:[{k:"name",l:"Employee"},{k:"cls",l:"Classification"},{k:"reg",l:"Reg",t:"hrs"},{k:"ot",l:"OT",t:"hrs"},{k:"trv",l:"Travel",t:"hrs"},{k:"worked",l:"Worked",t:"hrs"},
+       {k:"hol",l:"Holiday",t:"hrs"},{k:"pto",l:"PTO",t:"hrs"},{k:"vac",l:"Vacation",t:"hrs"},{k:"paid",l:"Total paid hrs",t:"hrs"},{k:"rig",l:"Rig days",t:"num"},{k:"pd",l:"Per diem days",t:"num"},
+       {k:"truck",l:"Truck allow. (months)",t:"num"},{k:"cell",l:"Cell allow. (months)",t:"num"},{k:"pending",l:"Not approved yet",t:"hrs",warn:true}],rows,
+       note:"\"Not approved yet\" shows hours still waiting on PM approval — approve them in Time Cards before running payroll."};
+   }},
+  {id:"hours_job_class",group:"Labor & payroll",icon:"👷",label:"Hours by job & classification",
+   desc:"Hours and labor dollars per job, broken out by classification — straight from the daily reports.",
+   filters:["dates","division","job"],defaultRange:"this_month",
+   async run(f,ctx){
+     const projs=rlProjects(ctx,f);const byId={};projs.forEach(p=>byId[p.id]=p);
+     const reps=await rlReportsFor(projs.map(p=>p.id),f,"id,project_id,date,status,archived,labor");
+     const m={};reps.forEach(r=>{const p=byId[r.project_id];const div=rateDivOf(p);(r.labor||[]).forEach(x=>{if(isPerDiemRow(x))return;const k=r.project_id+"|"+(x.classification||"—");
+       const g=m[k]=m[k]||{job:rlJobName(p),division:p?.division,cls:x.classification||"—",people:new Set(),days:new Set(),reg:0,ot:0,trv:0,amt:0};
+       g.people.add(x.name||"?");g.days.add(r.date);g.reg+=rlNum(x.regHrs);g.ot+=rlNum(x.otHrs);g.trv+=rlNum(x.travelHrs);g.amt+=laborAmt(x,div);});});
+     const rows=Object.values(m).map(g=>({job:g.job,division:g.division,cls:g.cls,people:g.people.size,days:g.days.size,reg:g.reg,ot:g.ot,trv:g.trv,hrs:g.reg+g.ot+g.trv,amt:g.amt}))
+       .sort((a,b)=>String(a.job).localeCompare(String(b.job))||b.hrs-a.hrs);
+     return{columns:[{k:"job",l:"Job"},{k:"division",l:"Division"},{k:"cls",l:"Classification"},{k:"people",l:"People",t:"num",nosum:true},{k:"days",l:"Days",t:"num",nosum:true},{k:"reg",l:"Reg",t:"hrs"},{k:"ot",l:"OT",t:"hrs"},{k:"trv",l:"Travel",t:"hrs"},{k:"hrs",l:"Total hrs",t:"hrs"},{k:"amt",l:"Labor $ (billing rate)",t:"money"}],rows,summaryBy:"cls"};
+   }},
+  {id:"overtime",group:"Labor & payroll",icon:"⏰",label:"Overtime report",
+   desc:"Who's working overtime, how much, and on which jobs.",
+   filters:["dates","division"],defaultRange:"this_month",
+   async run(f,ctx){
+     const byId={};(ctx.projects||[]).forEach(p=>byId[p.id]=p);
+     const cards=(await rlCardsFor(f)).filter(c=>!isTimeOff(c)&&c.source!=="holiday"&&(!f.division||rlCardDiv(c,ctx)===f.division));
+     const by={};cards.forEach(c=>{const r=by[c.worker_name]=by[c.worker_name]||{name:c.worker_name,reg:0,ot:0,trv:0,otDays:0,jobs:{}};const ot=rlNum(c.ot_hours);
+       r.reg+=rlNum(c.reg_hours);r.ot+=ot;r.trv+=rlNum(c.travel_hours);if(ot>0){r.otDays++;const j=c.project_id?rlJobName(byId[c.project_id]):c.mfg_job_id?"Shop":"—";r.jobs[j]=(r.jobs[j]||0)+ot;}});
+     const rows=Object.values(by).filter(r=>r.ot>0).map(r=>({name:r.name,reg:r.reg,ot:r.ot,total:r.reg+r.ot+r.trv,pct:(r.reg+r.ot)?r.ot/(r.reg+r.ot):0,otDays:r.otDays,
+       jobs:Object.entries(r.jobs).sort((a,b)=>b[1]-a[1]).map(([j,h])=>`${j} (${fmtH(h)}h)`).join(", ")})).sort((a,b)=>b.ot-a.ot);
+     return{columns:[{k:"name",l:"Employee"},{k:"ot",l:"OT hrs",t:"hrs"},{k:"reg",l:"Reg hrs",t:"hrs"},{k:"total",l:"Total hrs",t:"hrs"},{k:"pct",l:"OT %",t:"pct",nosum:true},{k:"otDays",l:"Days with OT",t:"num"},{k:"jobs",l:"OT by job"}],rows};
+   }},
+  {id:"pto_balances",group:"Labor & payroll",icon:"🌴",label:"PTO / vacation balances",
+   desc:"Every employee's PTO and vacation allowance for the year — used, pending and left.",
+   filters:["year","division"],
+   async run(f,ctx){
+     const b=await loadTimeOffBalances(f.year,null);if(b.missing)throw new Error("Time-off allowances aren't set up — run time_off_balances_migration.sql.");
+     const people=(ctx.profiles||[]).filter(p=>!p.archived&&p.active!==false&&(!f.division||p.division===f.division)).map(p=>p.name);
+     const names=[...new Set([...people,...Object.keys(b.by).filter(n=>!f.division||people.includes(n))])].sort();
+     const rows=names.map(n=>{const r=b.by[n]||{};const pl=balLeft(r,"pto"),vl=balLeft(r,"vacation");return{name:n,division:((ctx.profiles||[]).find(p=>p.name===n)||{}).division||"",
+       ptoA:r.pto_hours==null?null:rlNum(r.pto_hours),ptoU:r.ptoUsed||0,ptoP:r.ptoPending||null,ptoL:pl,vacA:r.vacation_hours==null?null:rlNum(r.vacation_hours),vacU:r.vacationUsed||0,vacP:r.vacationPending||null,vacL:vl};});
+     return{columns:[{k:"name",l:"Employee"},{k:"division",l:"Division"},{k:"ptoA",l:"PTO allowance",t:"hrs"},{k:"ptoU",l:"PTO used",t:"hrs"},{k:"ptoP",l:"PTO pending",t:"hrs"},{k:"ptoL",l:"PTO left",t:"hrs",warn:"neg"},
+       {k:"vacA",l:"Vacation allowance",t:"hrs"},{k:"vacU",l:"Vacation used",t:"hrs"},{k:"vacP",l:"Vacation pending",t:"hrs"},{k:"vacL",l:"Vacation left",t:"hrs",warn:"neg"}],rows,
+       note:"Blank allowance = not set for this year (set it in Time Cards → tap the employee → Set allowance)."};
+   }},
+  /* ── OPERATIONS ── */
+  {id:"equipment",group:"Operations",icon:"🚜",label:"Equipment usage",
+   desc:"Which equipment was on which job, how many days, and what it was billed — from the daily reports.",
+   filters:["dates","division","job"],defaultRange:"this_month",
+   async run(f,ctx){
+     const projs=rlProjects(ctx,f);const byId={};projs.forEach(p=>byId[p.id]=p);
+     const reps=await rlReportsFor(projs.map(p=>p.id),f,"id,project_id,date,status,archived,equipment,rental_equipment");
+     const m={};const add=(r,name,kind,usage,amt)=>{const k=r.project_id+"|"+kind+"|"+name;const g=m[k]=m[k]||{equip:name,kind,job:rlJobName(byId[r.project_id]),division:byId[r.project_id]?.division,days:new Set(),usage:0,amt:0,first:r.date,last:r.date};
+       g.days.add(r.date);g.usage+=usage;g.amt+=amt;if(r.date<g.first)g.first=r.date;if(r.date>g.last)g.last=r.date;};
+     reps.forEach(r=>{const div=rateDivOf(byId[r.project_id]);
+       (r.equipment||[]).forEach(x=>{if(!x.description)return;add(r,x.description,"Owned",(rlNum(x.usage)||1)*((x.qty===""||x.qty==null)?1:rlNum(x.qty)),equipAmt(x,div));});
+       (r.rental_equipment||[]).forEach(x=>{const n=x.description||x.name;if(!n)return;add(r,n,"Rental",rlNum(x.qty)||1,rentalLineTotal(x));});});
+     const rows=Object.values(m).map(g=>({...g,days:g.days.size})).sort((a,b)=>String(a.equip).localeCompare(String(b.equip))||b.days-a.days);
+     return{columns:[{k:"equip",l:"Equipment"},{k:"kind",l:"Owned / rental"},{k:"job",l:"Job"},{k:"division",l:"Division"},{k:"days",l:"Days on reports",t:"num"},{k:"usage",l:"Units billed",t:"num"},{k:"first",l:"First day",t:"date"},{k:"last",l:"Last day",t:"date"},{k:"amt",l:"Billed",t:"money"}],rows,summaryBy:"equip"};
+   }},
+  {id:"missing_reports",group:"Operations",icon:"🚩",label:"Missing daily reports",
+   desc:"Active jobs that haven't had a daily report lately, and days with hours on a time card but no report filed.",
+   filters:["dates","division"],defaultRange:"this_month",
+   async run(f,ctx){
+     const projs=rlProjects(ctx,f).filter(p=>(p.status||"active")==="active");const ids=projs.map(p=>p.id);
+     const [reps,cards,lastRep]=await Promise.all([rlReportsFor(ids,f,"id,project_id,date,status,archived"),
+       ids.length?rlAll(`/time_cards?project_id=in.${rlInList(ids)}${rlDateQ("date",f)}&select=project_id,date,worker_name`):[],
+       ids.length?rlAll(`/daily_reports?project_id=in.${rlInList(ids)}&select=project_id,date&order=date.desc`):[]]);
+     const last={};lastRep.forEach(r=>{if(!last[r.project_id]||r.date>last[r.project_id])last[r.project_id]=r.date;});
+     const rows=projs.map(p=>{const have=new Set(reps.filter(r=>r.project_id===p.id).map(r=>r.date));
+       const gap=[...new Set(cards.filter(c=>c.project_id===p.id&&!have.has(c.date)).map(c=>c.date))].sort();
+       return{job:rlJobName(p),division:p.division,pm:p.pm||p.project_manager||"",last:last[p.id]||"",since:last[p.id]?rlDays(last[p.id]):null,inRange:have.size,gapDays:gap.length||null,gapList:gap.map(d=>d.slice(5)).join(", ")};})
+       .sort((a,b)=>(b.gapDays||0)-(a.gapDays||0)||((b.since??99999)-(a.since??99999)));
+     return{columns:[{k:"job",l:"Job"},{k:"division",l:"Division"},{k:"pm",l:"PM"},{k:"last",l:"Last report",t:"date"},{k:"since",l:"Days since last report",t:"days",nosum:true},{k:"inRange",l:"Reports in range",t:"num"},{k:"gapDays",l:"Days with hours, no report",t:"num",warn:true},{k:"gapList",l:"Those days"}],rows};
+   }},
+  {id:"open_rfis",group:"Operations",icon:"❓",label:"Open RFIs",
+   desc:"RFIs still waiting on an answer — how long they've been open and whose court the ball is in.",
+   filters:["division","job"],
+   async run(f,ctx){
+     const projs=rlProjects(ctx,f);const byId={};projs.forEach(p=>byId[p.id]=p);const ids=projs.map(p=>p.id);
+     const all=ids.length?await rlAll(`/rfis?project_id=in.${rlInList(ids)}&select=*`):[];
+     const rows=all.filter(r=>!["Answered","Closed","Approved","Rejected"].includes(r.status)).map(r=>({job:rlJobName(byId[r.project_id]),division:byId[r.project_id]?.division,no:r.rfi_number||"",
+       q:String(r.question||r.description||"").replace(/\s+/g," ").slice(0,110),status:r.status||"Open",submitted:String(r.date_submitted||r.created_at||"").slice(0,10),due:r.due_date||"",
+       open:rlDays(r.date_submitted||r.created_at),late:r.due_date&&r.due_date<today()?rlDays(r.due_date):null,court:r.ball_in_court||""}))
+       .sort((a,b)=>(b.late||0)-(a.late||0)||(b.open||0)-(a.open||0));
+     return{columns:[{k:"job",l:"Job"},{k:"division",l:"Division"},{k:"no",l:"RFI #"},{k:"q",l:"Question"},{k:"status",l:"Status"},{k:"submitted",l:"Submitted",t:"date"},{k:"due",l:"Due",t:"date"},{k:"open",l:"Days open",t:"days",nosum:true},{k:"late",l:"Days late",t:"days",warn:true,nosum:true},{k:"court",l:"Ball in court"}],rows};
+   }},
+  /* ── ESTIMATING ── */
+  {id:"bid_hit_rate",group:"Estimating",icon:"🎯",label:"Bid hit rate",
+   desc:"Bids won vs. lost — by estimator, customer or division — with dollars bid and win rate.",
+   filters:["dates","division","groupBy"],defaultRange:"ytd",
+   async run(f,ctx){
+     const bids=(await rlAll(`/estimates?parent_id=is.null&select=id,name,status,estimator,customer,division,total_sales,created_at,due_date`)).filter(b=>rlInRange(b.due_date||b.created_at,f)&&(!f.division||b.division===f.division)&&b.status!=="archived");
+     const key=(b)=>f.groupBy==="customer"?(b.customer||"No customer"):f.groupBy==="division"?(b.division||"—"):(b.estimator||"Unassigned");
+     const m={};bids.forEach(b=>{const g=m[key(b)]=m[key(b)]||{name:key(b),n:0,amt:0,won:0,wonAmt:0,lost:0,lostAmt:0,open:0,openAmt:0};const v=rlNum(b.total_sales);g.n++;g.amt+=v;
+       if(b.status==="portfolio"){g.won++;g.wonAmt+=v;}else if(b.status==="lost"){g.lost++;g.lostAmt+=v;}else{g.open++;g.openAmt+=v;}});
+     const rows=Object.values(m).map(g=>({...g,rate:(g.won+g.lost)?g.won/(g.won+g.lost):null,rateAmt:(g.wonAmt+g.lostAmt)?g.wonAmt/(g.wonAmt+g.lostAmt):null})).sort((a,b)=>b.amt-a.amt);
+     const lbl=f.groupBy==="customer"?"Customer":f.groupBy==="division"?"Division":"Estimator";
+     return{columns:[{k:"name",l:lbl},{k:"n",l:"Bids",t:"num"},{k:"amt",l:"$ bid",t:"money"},{k:"won",l:"Won",t:"num"},{k:"wonAmt",l:"$ won",t:"money"},{k:"lost",l:"Lost",t:"num"},{k:"lostAmt",l:"$ lost",t:"money"},
+       {k:"open",l:"Still open",t:"num"},{k:"openAmt",l:"$ open",t:"money"},{k:"rate",l:"Win % (count)",t:"pct",nosum:true,ratio:["won","lost"]},{k:"rateAmt",l:"Win % ($)",t:"pct",nosum:true,ratio:["wonAmt","lostAmt"]}],rows,
+       note:"Won = Added to Portfolio. Lost = Not Bidding / Lost. Win % only counts bids that reached a decision. Dated by due date (or created date if none)."};
+   }},
+  /* ── MANUFACTURING ── */
+  {id:"shop_status",group:"Manufacturing",icon:"🏭",label:"Shop status",
+   desc:"Each shop job's assemblies ordered, built and shipped, parts it's short, and open parts orders.",
+   filters:["active"],
+   async run(f){
+     const d=await loadShopStock();const calc=stockCalc(d);
+     const orders=await sb(`/mfg_parts_orders?select=id,job_id,status`,{silent:true}).catch(()=>[]);
+     const rows=d.jobs.filter(j=>!f.activeOnly||j.status==="active").map(j=>{const parts=d.asmParts.filter(p=>p.job_id===j.id);
+       const ordered=parts.reduce((s,p)=>s+(parseInt(p.qty_ordered)||0),0);
+       const built=d.asm.filter(a=>a.job_id===j.id).reduce((s,a)=>s+(parseInt(a.qty_completed)||0),0);
+       const shipped=d.ship.filter(s=>s.job_id===j.id).reduce((s,x)=>s+(parseInt(x.qty_shipped)||0),0);
+       const short=Object.values(calc).filter(o=>o.uses.some(u=>u.job&&u.job.id===j.id&&u.remaining>0)&&o.short>0);
+       return{job:j.job_number||"",customer:j.customer||"",status:j.status||"",assemblies:parts.length,ordered,built,shipped,pct:ordered?Math.min(1,shipped/ordered):null,
+         short:short.length||null,shortList:short.map(o=>o.item.part_number).join(", "),openOrders:(orders||[]).filter(o=>o.job_id===j.id&&!["received","cancelled"].includes(o.status)).length||null};})
+       .sort((a,b)=>String(a.job).localeCompare(String(b.job),undefined,{numeric:true}));
+     return{columns:[{k:"job",l:"Job #"},{k:"customer",l:"Customer"},{k:"status",l:"Status"},{k:"assemblies",l:"Assembly types",t:"num"},{k:"ordered",l:"Qty ordered",t:"num"},{k:"built",l:"Built",t:"num"},{k:"shipped",l:"Shipped",t:"num"},
+       {k:"pct",l:"% shipped",t:"pct",nosum:true,ratio:["shipped","ordered"]},{k:"short",l:"Parts short",t:"num",warn:true},{k:"shortList",l:"Short parts"},{k:"openOrders",l:"Open parts orders",t:"num"}],rows};
+   }},
+];
+const RL_GROUPS=["Money","Labor & payroll","Operations","Estimating","Manufacturing"];
+function rlFmt(v,c){
+  if(v==null||v==="")return "";
+  switch(c.t){
+    case "money":return "$"+Number(v).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+    case "hrs":return Number(v).toLocaleString("en-US",{minimumFractionDigits:1,maximumFractionDigits:2});
+    case "pct":return (Number(v)*100).toFixed(1)+"%";
+    case "num":case "days":return Number(v).toLocaleString("en-US",{maximumFractionDigits:2});
+    case "date":{const s=String(v).slice(0,10);const [y,m,d]=s.split("-");return y&&m&&d?`${m}/${d}/${y}`:s;}
+    default:return String(v);
+  }
+}
+const rlIsNum=(c)=>["money","hrs","num","days","pct"].includes(c.t);
+function rlTotals(columns,rows){
+  const t={};columns.forEach(c=>{if(!rlIsNum(c)||c.t==="days"||c.nosum&&!c.ratio)return;
+    if(c.ratio){const a=rows.reduce((s,r)=>s+(Number(r[c.ratio[0]])||0),0),b=rows.reduce((s,r)=>s+(Number(r[c.ratio[1]])||0),0);
+      t[c.k]=c.ratio[1]==="ordered"?(b?a/b:null):((a+b)?a/(a+b):null);return;}
+    if(c.t==="pct")return;
+    t[c.k]=rows.reduce((s,r)=>s+(Number(r[c.k])||0),0);});
+  return t;
+}
+function ReportLibrary({user,projects}){
+  const [pick,setPick]=useState(null);
+  if(pick)return <ReportRunner def={RL_REPORTS.find(r=>r.id===pick)} user={user} projects={projects} onBack={()=>setPick(null)}/>;
+  return(<div>
+    {RL_GROUPS.map(g=>{const list=RL_REPORTS.filter(r=>r.group===g);return(<div key={g} style={{marginBottom:14}}>
+      <div style={{fontSize:11,fontWeight:800,color:T.muted,letterSpacing:"1px",textTransform:"uppercase",margin:"4px 0 8px"}}>{g}</div>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(230px,1fr))",gap:8}}>
+        {list.map(r=><button key={r.id} onClick={()=>setPick(r.id)} style={{...cardS,textAlign:"left",cursor:"pointer",padding:"11px 12px",fontFamily:"inherit",color:T.text}}>
+          <div style={{fontSize:13.5,fontWeight:800}}>{r.icon} {r.label}</div>
+          <div style={{fontSize:11.5,color:T.muted,marginTop:3,lineHeight:1.45}}>{r.desc}</div>
+        </button>)}
+      </div></div>);})}
+  </div>);
+}
+function ReportRunner({def,user,projects,onBack}){
+  const [range,setRange]=useState(def.defaultRange||"this_month");
+  const init=RL_RANGES[def.defaultRange||"this_month"]();
+  const [f,setF]=useState({from:init[0],to:init[1],division:"",job:"",activeOnly:true,openOnly:true,year:new Date().getFullYear(),groupBy:"estimator"});
+  const [res,setRes]=useState(null);const [busy,setBusy]=useState(false);const [err,setErr]=useState("");
+  const [q,setQ]=useState("");const [sort,setSort]=useState(null);const [profiles,setProfiles]=useState(null);
+  const has=(k)=>(def.filters||[]).includes(k);
+  const setRangeKey=(k)=>{setRange(k);const [a,b]=RL_RANGES[k]();setF(x=>({...x,from:a,to:b}));};
+  async function run(){
+    setBusy(true);setErr("");
+    try{let pr=profiles;if(!pr){pr=await API.userProfiles.list().catch(()=>[])||[];setProfiles(pr);}
+      const out=await def.run(f,{projects:projects||[],profiles:pr,user});setRes(out);setSort(null);}
+    catch(e){setErr(e.message);setRes(null);}
+    setBusy(false);
+  }
+  useEffect(()=>{run();},[def.id]);
+  const jobs=(projects||[]).filter(p=>!f.division||p.division===f.division).sort((a,b)=>rlJobName(a).localeCompare(rlJobName(b)));
+  const cols=res?res.columns:[];
+  let rows=res?res.rows:[];
+  if(q.trim()){const s=q.trim().toLowerCase();rows=rows.filter(r=>cols.some(c=>String(r[c.k]??"").toLowerCase().includes(s)));}
+  if(sort){const c=cols.find(x=>x.k===sort.k);rows=[...rows].sort((a,b)=>{const av=a[sort.k],bv=b[sort.k];
+    const r=rlIsNum(c)?(Number(av)||0)-(Number(bv)||0):String(av??"").localeCompare(String(bv??""),undefined,{numeric:true});return sort.dir*r;});}
+  const totals=res?rlTotals(cols,rows):{};
+  const filterText=[has("dates")?(f.from||f.to?`${rlFmt(f.from,{t:"date"})||"start"} – ${rlFmt(f.to,{t:"date"})||"today"}`:"All dates"):"",has("year")?String(f.year):"",
+    f.division||(has("division")?"All divisions":""),f.job?rlJobName((projects||[]).find(p=>p.id===f.job)):"",has("groupBy")?`by ${f.groupBy}`:"",has("active")&&f.activeOnly?"active only":"",has("open")&&f.openOnly?"still open only":""].filter(Boolean).join(" · ");
+  const summary=res&&res.summaryBy?(()=>{const m={};const mc=cols.find(c=>c.t==="money")||cols.find(c=>c.t==="hrs");rows.forEach(r=>{const k=r[res.summaryBy]||"—";m[k]=m[k]||{n:0,v:0};m[k].n++;if(mc)m[k].v+=Number(r[mc.k])||0;});return{mc,list:Object.entries(m).sort((a,b)=>b[1].v-a[1].v||b[1].n-a[1].n)};})():null;
+  function exportXlsx(){
+    const aoa=[[`AIME — ${def.label}`],[filterText],[`Run by ${user.name} · ${new Date().toLocaleString()}`],[],cols.map(c=>c.l)];
+    rows.forEach(r=>aoa.push(cols.map(c=>{const v=r[c.k];if(v==null||v==="")return "";if(rlIsNum(c))return Number(v);return c.t==="date"?String(v).slice(0,10):String(v);})));
+    aoa.push(cols.map((c,i)=>i===0?"TOTAL":(totals[c.k]!=null?Number(totals[c.k]):"")));
+    const ws=XLSX.utils.aoa_to_sheet(aoa);
+    ws["!cols"]=cols.map(c=>({wch:rlIsNum(c)?14:c.t==="date"?12:Math.min(40,Math.max(12,c.l.length+4))}));
+    const fmt={money:'$#,##0.00',hrs:'0.0#',pct:'0.0%',num:'#,##0.##',days:'0'};
+    for(let r=5;r<aoa.length;r++)cols.forEach((c,ci)=>{if(!fmt[c.t])return;const ref=XLSX.utils.encode_cell({r,c:ci});if(ws[ref]&&typeof ws[ref].v==="number")ws[ref].z=fmt[c.t];});
+    const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,def.label.slice(0,31));
+    XLSX.writeFile(wb,`AIME ${def.label} ${today()}.xlsx`);
+  }
+  function printIt(){
+    const esc=(v)=>String(v==null?"":v).replace(/&/g,"&amp;").replace(/</g,"&lt;");
+    const w=window.open("","_blank");if(!w){alert("Pop-up blocked — allow pop-ups to print.");return;}
+    const wide=cols.length>8;
+    w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"/><title>${esc(def.label)}</title><style>
+      @page{size:letter ${wide?"landscape":"portrait"};margin:0.4in}*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;color:#111;margin:0;font-size:${wide?8.5:10}pt}
+      .hd{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:3px solid #1f3864;padding-bottom:8px;margin-bottom:10px}
+      h1{font-size:16pt;margin:0}.sub{color:#555;font-size:9pt;margin-top:3px}
+      table{width:100%;border-collapse:collapse}th{background:#1f3864;color:#fff;text-align:left;padding:5px 6px;font-size:${wide?7.5:8.5}pt;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+      td{border-bottom:1px solid #ddd;padding:4px 6px;vertical-align:top}td.n,th.n{text-align:right;white-space:nowrap}tr.tot td{font-weight:700;border-top:2px solid #333;background:#f3f4f6;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+      .note{color:#555;font-size:8.5pt;margin-top:10px}.foot{margin-top:14px;color:#777;font-size:8pt;display:flex;justify-content:space-between}
+    </style></head><body>
+    <div class="hd"><div>${AIME_LOGO_IMG(44)}</div><div style="text-align:right"><h1>${esc(def.label)}</h1><div class="sub">${esc(filterText)}</div></div></div>
+    <table><thead><tr>${cols.map(c=>`<th class="${rlIsNum(c)?"n":""}">${esc(c.l)}</th>`).join("")}</tr></thead><tbody>
+    ${rows.map(r=>`<tr>${cols.map(c=>`<td class="${rlIsNum(c)?"n":""}">${esc(rlFmt(r[c.k],c))}</td>`).join("")}</tr>`).join("")}
+    <tr class="tot">${cols.map((c,i)=>`<td class="${rlIsNum(c)?"n":""}">${i===0?`TOTAL (${rows.length})`:esc(rlFmt(totals[c.k],c))}</td>`).join("")}</tr></tbody></table>
+    ${res.note?`<div class="note">${esc(res.note)}</div>`:""}
+    <div class="foot"><span>AIME · ${esc(def.label)}</span><span>Prepared by ${esc(user.name)} · ${new Date().toLocaleString()}</span></div>
+    <script>setTimeout(()=>window.print(),400)</script></body></html>`);
+    w.document.close();
+  }
+  const chip=(on)=>({border:`1px solid ${on?T.orange:T.border}`,background:on?T.orangeLow:"transparent",color:on?T.orange:T.sub,borderRadius:20,padding:"4px 10px",fontSize:11.5,fontWeight:700,cursor:"pointer",fontFamily:"inherit"});
+  const warnOf=(c,v)=>c.warn&&v!=null&&v!==""&&(c.warn==="neg"?Number(v)<0:Number(v)>0);
+  return(<div>
+    <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:10}}>
+      <button onClick={onBack} style={{...ghostBtn,padding:"6px 10px",fontSize:12}}>← Reports</button>
+      <div style={{minWidth:0}}><div style={{fontSize:16,fontWeight:900}}>{def.icon} {def.label}</div><div style={{fontSize:11.5,color:T.muted}}>{def.desc}</div></div>
+    </div>
+    <div style={{...cardS,marginBottom:12}}>
+      {has("dates")&&<>
+        <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:8}}>{RL_RANGE_LABELS.map(([k,l])=><button key={k} onClick={()=>setRangeKey(k)} style={chip(range===k)}>{l}</button>)}</div>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}}>
+          <div><label style={lbl}>From</label><input type="date" value={f.from} onChange={e=>{setRange("");setF(x=>({...x,from:e.target.value}));}} style={inp}/></div>
+          <div><label style={lbl}>To</label><input type="date" value={f.to} onChange={e=>{setRange("");setF(x=>({...x,to:e.target.value}));}} style={inp}/></div>
+        </div></>}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(170px,1fr))",gap:8,marginBottom:8}}>
+        {has("year")&&<div><label style={lbl}>Year</label><select value={f.year} onChange={e=>setF(x=>({...x,year:parseInt(e.target.value)}))} style={inpSel}>{[0,1,2,-1].map(d=>new Date().getFullYear()-d).sort().map(y=><option key={y} value={y}>{y}</option>)}</select></div>}
+        {has("division")&&<div><label style={lbl}>Division</label><select value={f.division} onChange={e=>setF(x=>({...x,division:e.target.value,job:""}))} style={inpSel}><option value="">All divisions</option>{DIVISIONS.map(d=><option key={d}>{d}</option>)}</select></div>}
+        {has("job")&&<div><label style={lbl}>Job</label><select value={f.job} onChange={e=>setF(x=>({...x,job:e.target.value}))} style={inpSel}><option value="">All jobs</option>{jobs.map(p=><option key={p.id} value={p.id}>{rlJobName(p)}</option>)}</select></div>}
+        {has("groupBy")&&<div><label style={lbl}>Group by</label><select value={f.groupBy} onChange={e=>setF(x=>({...x,groupBy:e.target.value}))} style={inpSel}><option value="estimator">Estimator</option><option value="customer">Customer</option><option value="division">Division</option></select></div>}
+      </div>
+      {(has("active")||has("open"))&&<div style={{display:"flex",gap:14,fontSize:12.5,color:T.sub,marginBottom:8}}>
+        {has("active")&&<label style={{display:"flex",gap:6,alignItems:"center",cursor:"pointer"}}><input type="checkbox" checked={f.activeOnly} onChange={e=>setF(x=>({...x,activeOnly:e.target.checked}))}/> Active jobs only</label>}
+        {has("open")&&<label style={{display:"flex",gap:6,alignItems:"center",cursor:"pointer"}}><input type="checkbox" checked={f.openOnly} onChange={e=>setF(x=>({...x,openOnly:e.target.checked}))}/> Still in progress only</label>}
+      </div>}
+      <button onClick={run} disabled={busy} style={{...primBtn,borderRadius:10,background:T.orange,color:"#000"}}>{busy?"Pulling…":"📊 Run report"}</button>
+    </div>
+    {err&&<div style={{background:T.redLow,color:T.red,borderRadius:10,padding:"8px 12px",fontSize:12.5,marginBottom:10}}>{err}</div>}
+    {busy&&!res&&<Spinner/>}
+    {res&&<>
+      <div style={{display:"flex",gap:8,alignItems:"center",marginBottom:8,flexWrap:"wrap"}}>
+        <input value={q} onChange={e=>setQ(e.target.value)} placeholder="🔍 Search results…" style={{...inp,flex:1,minWidth:160}}/>
+        <span style={{fontSize:12,color:T.muted}}>{rows.length} row{rows.length===1?"":"s"}</span>
+        <button onClick={exportXlsx} disabled={!rows.length} style={{...ghostBtn,padding:"7px 11px",fontSize:12}}>⬇ Excel</button>
+        <button onClick={printIt} disabled={!rows.length} style={{...ghostBtn,padding:"7px 11px",fontSize:12}}>🖨️ Print</button>
+      </div>
+      {summary&&summary.list.length>1&&<div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:10}}>
+        {summary.list.slice(0,8).map(([k,v])=><div key={k} onClick={()=>setQ(q===k?"":k)} style={{...cardS,padding:"6px 10px",cursor:"pointer",borderColor:q===k?T.orange:T.border}}>
+          <div style={{fontSize:10.5,color:T.muted,maxWidth:200,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{k}</div>
+          <div style={{fontSize:13,fontWeight:800}}>{summary.mc?rlFmt(v.v,summary.mc):""} <span style={{fontSize:11,color:T.muted,fontWeight:600}}>· {v.n}</span></div></div>)}
+      </div>}
+      {!rows.length?<div style={{textAlign:"center",padding:"30px 0",color:T.muted}}>Nothing to show for these filters.</div>:
+      <div style={{overflowX:"auto",border:`1px solid ${T.border}`,borderRadius:10}}>
+        <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
+          <thead><tr>{cols.map(c=><th key={c.k} onClick={()=>setSort(s=>s&&s.k===c.k?{k:c.k,dir:-s.dir}:{k:c.k,dir:rlIsNum(c)?-1:1})}
+            style={{position:"sticky",top:0,background:T.surface,color:T.muted,fontSize:10.5,fontWeight:800,textTransform:"uppercase",letterSpacing:".4px",padding:"8px 9px",textAlign:rlIsNum(c)?"right":"left",whiteSpace:"nowrap",cursor:"pointer",borderBottom:`1px solid ${T.border}`}}>
+            {c.l}{sort&&sort.k===c.k?(sort.dir>0?" ▲":" ▼"):""}</th>)}</tr></thead>
+          <tbody>{rows.map((r,i)=><tr key={i} style={{borderBottom:`1px solid ${T.border}`}}>{cols.map(c=><td key={c.k}
+            style={{padding:"7px 9px",textAlign:rlIsNum(c)?"right":"left",whiteSpace:String(r[c.k]??"").length>48?"normal":"nowrap",minWidth:String(r[c.k]??"").length>48?240:undefined,color:warnOf(c,r[c.k])?T.red:c.t==="money"?T.text:T.sub,fontWeight:warnOf(c,r[c.k])||c.t==="money"?700:400,maxWidth:c.t?undefined:320}}>{rlFmt(r[c.k],c)}</td>)}</tr>)}
+            <tr style={{background:T.surface}}>{cols.map((c,i)=><td key={c.k} style={{padding:"8px 9px",textAlign:rlIsNum(c)?"right":"left",fontWeight:900,color:T.text,whiteSpace:"nowrap"}}>{i===0?`Total (${rows.length})`:rlFmt(totals[c.k],c)}</td>)}</tr>
+          </tbody>
+        </table>
+      </div>}
+      {res.note&&<div style={{fontSize:11.5,color:T.muted,marginTop:8,lineHeight:1.5}}>ⓘ {res.note}</div>}
+    </>}
+  </div>);
+}
+
 function ActivityScreen({user,onBack,embedded}){
   const [rows,setRows]=useState([]);
   const [loading,setLoading]=useState(true);
