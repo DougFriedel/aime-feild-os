@@ -76,7 +76,7 @@ function addToQueue(item){
   // A report queued without a project_id can never be inserted — it has
   // nothing to attach to. One sat in a queue for seven weeks failing silently
   // before this check existed, so refuse it loudly instead.
-  const needsProject=["report","tm","timecard"].includes(item.type);
+  const needsProject=["report","tm","timecard","photo"].includes(item.type);
   if(needsProject&&!item.data?.project_id){
     console.error("Refusing to queue an item with no project_id",item);
     throw new Error("Can't save offline: this isn't attached to a job. Reopen it from the job and try again.");
@@ -84,7 +84,8 @@ function addToQueue(item){
   const q=getQueue();
   q.push({...item,qid:Math.random().toString(36).slice(2),queued_at:new Date().toISOString(),
           attempts:0,last_error:null});
-  localStorage.setItem(QUEUE_KEY,JSON.stringify(q));
+  try{localStorage.setItem(QUEUE_KEY,JSON.stringify(q));}
+  catch(e){throw new Error("This phone's offline storage is full. Get to signal and let the waiting items send, then try again.");}
 }
 function markQueueFailure(qid,msg){
   const q=getQueue().map(i=>i.qid===qid
@@ -169,14 +170,52 @@ function ToastHost(){
   );
 }
 
+/* ── Save-failure safety net ──
+   Some screens swallow errors, so a failed save could look like it worked.
+   Any write that fails shows a "didn't save" message — unless the app
+   retries the same table and succeeds within a moment (the column-fallback
+   saves do that), or the failure is a missing table/column on an optional
+   feature. */
+const SAVE_STATE={ok:{},shownAt:0};
+const sbTable=(path)=>String(path).replace(/^\//,"").split(/[?/]/)[0];
+function saveOk(path){SAVE_STATE.ok[sbTable(path)]=Date.now();}
+function saveFailed(path,status,txt){
+  const t=sbTable(path);const s=String(txt||"");
+  if(status===404||/PGRST20[45]|42P01|42703|does not exist|Could not find the .* column|schema cache/i.test(s))return;
+  const at=Date.now();
+  setTimeout(()=>{
+    if((SAVE_STATE.ok[t]||0)>at)return;                       // retried and saved
+    if(Date.now()-SAVE_STATE.shownAt<4000)return;             // one message at a time
+    SAVE_STATE.shownAt=Date.now();
+    const why=status===0?"no connection":status===401||status===403?"not allowed":status===409?"it conflicts with an existing record":"a server error";
+    aimeToast(`⚠️ That didn't save (${why}). Check your signal and try again — if it keeps happening, tell your PM.`,{kind:"error",ms:9000});
+  },2500);
+}
+
+/* In-app messages: toasts (replace browser alert boxes) and a type-to-confirm
+   window for permanent deletes. Rendered by <AimeDialogHost/>. */
+function aimeToast(msg,opts={}){
+  if(typeof window==="undefined")return;
+  if(!window.__aimeDialogHost){try{(window.__nativeAlert||window.alert)(msg);}catch(e){}return;}
+  window.dispatchEvent(new CustomEvent("aime-toast",{detail:{msg:String(msg),...opts}}));
+}
+function confirmDanger(msg,{word="DELETE",title="Permanently delete?",okLabel="Delete forever"}={}){
+  if(typeof window==="undefined"||!window.__aimeDialogHost)return Promise.resolve(window.confirm(msg));
+  return new Promise(res=>window.dispatchEvent(new CustomEvent("aime-confirm",{detail:{msg,word,title,okLabel,res}})));
+}
+
 async function sb(path,opts={}){
   const{method="GET",body,prefer}=opts;
   const headers={"apikey":SUPA_KEY,"Authorization":`Bearer ${SUPA_KEY}`,"Content-Type":"application/json"};
   if(CURRENT_USER)headers["X-AIME-User"]=CURRENT_USER;
   if(prefer)headers["Prefer"]=prefer;
-  const res=await fetch(`${SUPA_URL}/rest/v1${path}`,{method,headers,...(body!==undefined?{body:JSON.stringify(body)}:{})});
-  if(!res.ok)throw new Error(await res.text()||`HTTP ${res.status}`);
-  if(method!=="GET"&&!opts.silent)flashWrite(method,path,body);
+  const isWrite=method!=="GET";
+  let res;
+  try{res=await fetch(`${SUPA_URL}/rest/v1${path}`,{method,headers,...(body!==undefined?{body:JSON.stringify(body)}:{})});}
+  catch(e){if(isWrite&&!opts.silent)saveFailed(path,0,"No connection");throw e;}
+  if(!res.ok){const txt=await res.text();if(isWrite&&!opts.silent)saveFailed(path,res.status,txt);throw new Error(txt||`HTTP ${res.status}`);}
+  if(isWrite)saveOk(path);
+  if(isWrite&&!opts.silent)flashWrite(method,path,body);
   const t=await res.text();return t?JSON.parse(t):null;
 }
 
@@ -1326,7 +1365,7 @@ function QueueBanner({onSync}){
   },[]);
 
   const stuck=items.filter(i=>(i.attempts||0)>=3);
-  const label={report:"Daily report",tm:"T&M ticket",tm_update:"T&M edit",timecard:"Time card"};
+  const label={report:"Daily report",tm:"T&M ticket",tm_update:"T&M edit",timecard:"Time card",photo:"Site photo"};
   const dayCount=(iso)=>{
     if(!iso)return null;
     return Math.floor((Date.now()-new Date(iso).getTime())/86400000);
@@ -3119,6 +3158,17 @@ const RL_REPORTS=[
        .sort((a,b)=>(b.late||0)-(a.late||0)||(b.open||0)-(a.open||0));
      return{columns:[{k:"job",l:"Job"},{k:"division",l:"Division"},{k:"no",l:"RFI #"},{k:"q",l:"Question"},{k:"status",l:"Status"},{k:"submitted",l:"Submitted",t:"date"},{k:"due",l:"Due",t:"date"},{k:"open",l:"Days open",t:"days",nosum:true},{k:"late",l:"Days late",t:"days",warn:true,nosum:true},{k:"court",l:"Ball in court"}],rows};
    }},
+  {id:"warranty",group:"Operations",icon:"🛡️",label:"Warranties",
+   desc:"Jobs under warranty, ending soon, or ended — from the last day on site, with days left.",
+   filters:["division","job"],
+   async run(f,ctx){
+     const projs=rlProjects(ctx,f).filter(p=>p.last_day_on_site);
+     const order={expiring:0,active:1,ended:2};
+     const rows=projs.map(p=>{const w=warrantyInfo(p);if(!w)return null;return{job:rlJobName(p),client:p.client||"",division:p.division,last:w.start,
+       months:w.none?0:w.months,end:w.none?"":w.end,left:w.none?null:w.days,status:w.none?"No warranty":WARRANTY_META[w.status].l,_o:w.none?3:order[w.status],notes:p.warranty_notes||""};})
+       .filter(Boolean).sort((a,b)=>a._o-b._o||(a.left??99999)-(b.left??99999));
+     return{columns:[{k:"job",l:"Job"},{k:"client",l:"Client"},{k:"division",l:"Division"},{k:"last",l:"Last day on site",t:"date"},{k:"months",l:"Months",nosum:true},{k:"end",l:"Warranty ends",t:"date"},{k:"left",l:"Days left",t:"days",nosum:true},{k:"status",l:"Status"},{k:"notes",l:"Notes"}],rows};
+   }},
   /* ── ESTIMATING ── */
   {id:"bid_hit_rate",group:"Estimating",icon:"🎯",label:"Bid hit rate",
    desc:"Bids won vs. lost — by estimator, customer or division — with dollars bid and win rate.",
@@ -3589,7 +3639,7 @@ function TrashAdmin({user}){
     setBusy("");
   }
   async function eraseGroup(g){
-    if(!window.confirm(`Delete "${trashLabel(g.head)}" forever? This can't be undone.`))return;
+    if(!await confirmDanger(`Delete "${trashLabel(g.head)}" forever? This can't be undone.`))return;
     setBusy("d"+g.id);
     try{
       if(g.rows.length){const out=await rpc("trash_purge",{p_days:TRASH_DAYS,p_group:g.id,p_all:false});await trashEraseFiles(out);}
@@ -3599,7 +3649,7 @@ function TrashAdmin({user}){
     setBusy("");
   }
   async function emptyAll(){
-    if(!window.confirm(`Empty the trash? ${groups.length} deleted item${groups.length===1?"":"s"} will be gone for good. This can't be undone.`))return;
+    if(!await confirmDanger(`Empty the trash? ${groups.length} deleted item${groups.length===1?"":"s"} will be gone for good. This can't be undone.`,{title:"Empty the trash?",okLabel:"Empty trash"}))return;
     setBusy("all");
     try{const out=await rpc("trash_purge",{p_days:TRASH_DAYS,p_group:null,p_all:true});await trashEraseFiles(out);setMsg("Trash emptied.");await load();}
     catch(e){setErr(e.message);}
@@ -3648,6 +3698,45 @@ async function fetchAppFingerprint(){
   try{const r=await fetch(`${window.location.origin}/?v=${Date.now()}`,{cache:"no-store"});if(!r.ok)return null;
     const html=await r.text();const tags=(html.match(/<(script|link)[^>]+(src|href)="[^"]+"/g)||[]).join("|");return tags||html.length+":"+html.slice(0,4000);}
   catch(e){return null;}
+}
+function AimeDialogHost(){
+  const [toasts,setToasts]=useState([]);
+  const [dlg,setDlg]=useState(null);const [typed,setTyped]=useState("");
+  useEffect(()=>{
+    window.__aimeDialogHost=true;
+    if(!window.__nativeAlert)window.__nativeAlert=window.alert.bind(window);
+    window.alert=(m)=>aimeToast(m);                         // every alert() becomes a toast
+    const onT=(e)=>{const d=e.detail||{};const id=Math.random().toString(36).slice(2);
+      const kind=d.kind||(/couldn|could not|failed|error|not allowed|can't|cannot|⚠️/i.test(d.msg)?"error":"info");
+      const ms=d.ms||Math.min(15000,4000+d.msg.length*45);
+      setToasts(t=>[...t.slice(-3),{id,msg:d.msg,kind}]);setTimeout(()=>setToasts(t=>t.filter(x=>x.id!==id)),ms);};
+    const onC=(e)=>{setTyped("");setDlg(e.detail);};
+    window.addEventListener("aime-toast",onT);window.addEventListener("aime-confirm",onC);
+    return()=>{window.removeEventListener("aime-toast",onT);window.removeEventListener("aime-confirm",onC);
+      window.__aimeDialogHost=false;if(window.__nativeAlert)window.alert=window.__nativeAlert;};
+  },[]);
+  const close=(v)=>{if(dlg)dlg.res(v);setDlg(null);};
+  const C={error:{bg:"#3b0d0d",bd:T.red,fg:"#fecaca"},info:{bg:"#0b2540",bd:T.blue,fg:"#dbeafe"},ok:{bg:"#052e1a",bd:T.green,fg:"#bbf7d0"}};
+  return(<>
+    {toasts.length>0&&<div style={{position:"fixed",left:12,right:12,bottom:"calc(16px + env(safe-area-inset-bottom))",zIndex:3000,display:"flex",flexDirection:"column",gap:8,alignItems:"center",pointerEvents:"none"}}>
+      {toasts.map(t=>{const c=C[t.kind]||C.info;return(
+        <div key={t.id} onClick={()=>setToasts(x=>x.filter(y=>y.id!==t.id))} style={{pointerEvents:"auto",cursor:"pointer",maxWidth:560,width:"100%",background:c.bg,border:`1px solid ${c.bd}`,color:c.fg,borderRadius:12,padding:"11px 14px",fontSize:13.5,fontWeight:600,lineHeight:1.45,whiteSpace:"pre-wrap",boxShadow:"0 8px 24px rgba(0,0,0,0.45)"}}>
+          {t.msg}<div style={{fontSize:10.5,opacity:0.6,marginTop:3,fontWeight:500}}>Tap to close</div>
+        </div>);})}
+    </div>}
+    {dlg&&<div onClick={()=>close(false)} style={{position:"fixed",inset:0,zIndex:3100,background:"rgba(0,0,0,0.8)",display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+      <div onClick={e=>e.stopPropagation()} style={{...cardS,width:"100%",maxWidth:440,padding:20,border:`1px solid ${T.red}60`}}>
+        <div style={{fontSize:17,fontWeight:900,color:T.red,marginBottom:8}}>🗑 {dlg.title}</div>
+        <div style={{fontSize:13.5,color:T.text,lineHeight:1.55,whiteSpace:"pre-wrap",marginBottom:14}}>{dlg.msg}</div>
+        <label style={lbl}>Type <b style={{color:T.red}}>{dlg.word}</b> to confirm</label>
+        <input autoFocus value={typed} onChange={e=>setTyped(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&typed.trim().toUpperCase()===dlg.word)close(true);}} style={{...inp,marginBottom:14}} placeholder={dlg.word}/>
+        <div style={{display:"flex",gap:8}}>
+          <button onClick={()=>close(true)} disabled={typed.trim().toUpperCase()!==dlg.word} style={{...primBtn,flex:2,borderRadius:12,background:T.red,color:"#fff",opacity:typed.trim().toUpperCase()===dlg.word?1:0.35}}>{dlg.okLabel}</button>
+          <button onClick={()=>close(false)} style={{...ghostBtn,flex:1,borderRadius:12}}>Cancel</button>
+        </div>
+      </div>
+    </div>}
+  </>);
 }
 function UpdateWatcher(){
   const [pending,setPending]=useState(null);   // {why,by,at}
@@ -5046,6 +5135,7 @@ function JobCard({p,onSelect,divColor}){
           {p.work_order&&<span style={pill(T.muted)}>PO: {p.work_order}</span>}
           <span style={pill(p.job_type==="Contract"?T.blue:T.orange)}>{p.job_type||"T&M"}</span>
           <span style={pill(isArchived?T.muted:T.green)}>{isArchived?"Archived":"Active"}</span>
+          {(()=>{const w=warrantyInfo(p);if(!w||w.none)return null;const m=WARRANTY_META[w.status];return <span style={pill(m.c)}>{m.i} {w.status==="ended"?"Warranty ended":`Warranty to ${fmtDate(w.end)}`}</span>;})()}
         </div>
         <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr 1fr",gap:6,marginBottom:10}}>
           {[
@@ -5161,8 +5251,20 @@ function ProjectForm({initial,onSave,onCancel,saving,defaultDivision,externalErr
           <div style={{fontSize:11,color:T.muted,marginTop:6,lineHeight:1.5}}>Daily reports, T&M tickets, invoices and job cost on this job use the chosen sheet. Reports already saved keep the rates they were written with.</div>
         </div>}
         <div style={{marginBottom:12}}><label style={lbl}>Start Date</label><input type="date" value={f.start_date||today()} onChange={e=>set("start_date",e.target.value)} style={inp}/></div>
+        {initial&&hasWarrantyCols(initial)&&<div style={{...cardS,marginBottom:12}}>
+          <div style={{fontSize:12,fontWeight:800,color:T.text,marginBottom:8}}>🛡️ Warranty</div>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+            <div><label style={lbl}>Last day on site</label><input type="date" value={f.last_day_on_site||""} onChange={e=>set("last_day_on_site",e.target.value)} style={inp}/></div>
+            <div><label style={lbl}>Warranty</label><select value={f.warranty_months==null||f.warranty_months===""?"12":String(f.warranty_months)} onChange={e=>set("warranty_months",e.target.value)} style={inpSel}>
+              {[["12","1 year"],["18","18 months"],["24","2 years"],["6","6 months"],["0","No warranty"]].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></div>
+          </div>
+          <label style={{...lbl,marginTop:8}}>Warranty notes</label>
+          <textarea value={f.warranty_notes||""} onChange={e=>set("warranty_notes",e.target.value)} rows={2} placeholder="Exclusions, what's covered…" style={{...inp,resize:"vertical"}}/>
+          <div style={{fontSize:11,color:T.muted,marginTop:6}}>Leave the date blank on a job that's still running. Changing it resets the 30-day alert.</div>
+        </div>}
         <div style={{marginBottom:20}}><label style={lbl}>Notes</label><textarea placeholder="Project notes, scope, special instructions…" value={f.notes||""} onChange={e=>set("notes",e.target.value)} rows={3} style={{...inp,resize:"vertical",lineHeight:1.5}}/></div>
-        <button onClick={()=>f.name.trim()&&!saving&&onSave({...f,contract_value:f.contract_value&&f.contract_value!==""?parseFloat(f.contract_value):null,contract_hours:f.contract_hours&&f.contract_hours!==""?parseFloat(f.contract_hours):null,estimated_budget:f.estimated_budget&&f.estimated_budget!==""?parseFloat(f.estimated_budget):null})} style={{...primBtn,opacity:f.name.trim()&&!saving?1:0.5}}>{saving?"Saving…":initial?"Save Changes":"Create Job"}</button>
+        <button onClick={()=>f.name.trim()&&!saving&&onSave({...f,...(hasWarrantyCols(f)?{last_day_on_site:f.last_day_on_site||null,warranty_months:f.warranty_months===""||f.warranty_months==null?WARRANTY_DEFAULT_MONTHS:parseInt(f.warranty_months),warranty_notes:f.warranty_notes||null,
+  ...(initial&&(initial.last_day_on_site||null)!==(f.last_day_on_site||null)||initial&&String(initial.warranty_months??"")!==String(f.warranty_months??"")?{warranty_notified_at:null}:{})}:{}),contract_value:f.contract_value&&f.contract_value!==""?parseFloat(f.contract_value):null,contract_hours:f.contract_hours&&f.contract_hours!==""?parseFloat(f.contract_hours):null,estimated_budget:f.estimated_budget&&f.estimated_budget!==""?parseFloat(f.estimated_budget):null})} style={{...primBtn,opacity:f.name.trim()&&!saving?1:0.5}}>{saving?"Saving…":initial?"Save Changes":"Create Job"}</button>
       </div>
     </div>
   );
@@ -7951,16 +8053,18 @@ function PhotosTab({projectId,photos,onRefresh,onErr}){
     setSaving(true);
     try{
       const {lat,lng}=await getGeoLocation();
+      let queued=0;
       for(const f of files){
         if(!f.type.startsWith("image/"))continue;
         const src=await compressImg(f,1100,0.72);
-        await API.photos.create({
-          project_id:projectId,src,caption,date:today(),
-          category,
-          lat:lat||null,lng:lng||null,
-        });
+        const row={project_id:projectId,src,caption,date:today(),category,lat:lat||null,lng:lng||null};
+        // No signal: keep the photo on the phone and send it later.
+        if(!navigator.onLine){addToQueue({type:"photo",data:row});queued++;continue;}
+        try{await API.photos.create(row);}
+        catch(e){if(e instanceof TypeError||!navigator.onLine){addToQueue({type:"photo",data:row});queued++;}else throw e;}
       }
-      await onRefresh();setCaption("");
+      if(queued)aimeToast(`📡 No signal — ${queued} photo${queued===1?"":"s"} saved on this phone. ${queued===1?"It uploads":"They upload"} when you're back online.`,{kind:"info"});
+      if(navigator.onLine)await onRefresh();setCaption("");
     }catch(e){onErr(e.message);}
     setSaving(false);
   }
@@ -8887,10 +8991,118 @@ function WeatherTab({projectId,project,weather,onRefresh,onErr}){
   </div>);
 }
 
+/* ── Warranty ──
+   AIME warranties work for one year from the last day on site. The date is
+   set when a job is archived (or on Edit Job); the warranty runs
+   warranty_months from it (default 12, 0 = no warranty). */
+const WARRANTY_DEFAULT_MONTHS=12;
+const WARRANTY_META={active:{l:"Under warranty",c:T.green,i:"🛡️"},expiring:{l:"Warranty ending soon",c:T.yellow,i:"⏳"},ended:{l:"Warranty ended",c:T.muted,i:"🛡️"}};
+function warrantyInfo(p){
+  if(!p||!p.last_day_on_site)return null;
+  const m=parseInt(p.warranty_months);const months=isNaN(m)?WARRANTY_DEFAULT_MONTHS:m;
+  if(months<=0)return{none:true,start:String(p.last_day_on_site).slice(0,10),months:0};
+  const start=String(p.last_day_on_site).slice(0,10);const end=new Date(start+"T12:00:00");end.setMonth(end.getMonth()+months);
+  const endIso=end.toISOString().slice(0,10);const days=Math.ceil((new Date(endIso+"T23:59:59").getTime()-Date.now())/86400000);
+  return{start,end:endIso,days,months,status:days<0?"ended":days<=30?"expiring":"active"};
+}
+const hasWarrantyCols=(p)=>!!p&&Object.prototype.hasOwnProperty.call(p,"last_day_on_site");
+function WarrantyCard({project}){
+  const w=warrantyInfo(project);
+  if(!hasWarrantyCols(project))return null;
+  if(!w)return project.status==="archived"?(<div style={{...cardS,marginTop:12,fontSize:12.5,color:T.muted}}>🛡️ No last day on site recorded — tap <b>Edit Job</b> to add it and start the warranty clock.</div>):null;
+  if(w.none)return(<div style={{...cardS,marginTop:12,fontSize:12.5,color:T.muted}}>🛡️ No warranty on this job · last day on site {fmtDate(w.start)}</div>);
+  const m=WARRANTY_META[w.status];
+  return(<div style={{...cardS,marginTop:12,borderLeft:`3px solid ${m.c}`}}>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:8}}>
+      <div style={{fontSize:11,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",fontWeight:700}}>{m.i} Warranty</div>
+      <span style={pill(m.c)}>{m.l}</span>
+    </div>
+    {[["Last day on site",fmtDate(w.start)],["Warranty",`${w.months} month${w.months===1?"":"s"}`],["Ends",fmtDate(w.end)],[w.days>=0?"Days left":"Ended",w.days>=0?`${w.days} day${w.days===1?"":"s"}`:`${-w.days} day${w.days===-1?"":"s"} ago`]].map(([l,v])=>(
+      <div key={l} style={{display:"flex",justifyContent:"space-between",padding:"5px 0",borderBottom:`1px solid ${T.border}`,fontSize:13.5}}><span style={{color:T.muted}}>{l}</span><span style={{fontWeight:700,color:l==="Days left"&&w.status==="expiring"?T.yellow:T.text}}>{v}</span></div>))}
+    {project.warranty_notes&&<div style={{fontSize:12.5,color:T.sub,marginTop:8,lineHeight:1.5,whiteSpace:"pre-wrap"}}>{project.warranty_notes}</div>}
+  </div>);
+}
+/* Archiving asks for the last day on site, which starts the warranty clock. */
+function ArchiveJobDialog({project,onClose,onDone}){
+  const [date,setDate]=useState(today());const [months,setMonths]=useState(String(WARRANTY_DEFAULT_MONTHS));const [notes,setNotes]=useState("");
+  const [busy,setBusy]=useState(false);const [err,setErr]=useState("");const [hint,setHint]=useState("");
+  useEffect(()=>{(async()=>{
+    // Default to the last day anyone logged work on the job.
+    try{const [r,t]=await Promise.all([
+      sb(`/daily_reports_light?project_id=eq.${project.id}&select=date&order=date.desc&limit=1`).catch(()=>[]),
+      sb(`/tm_tickets?project_id=eq.${project.id}&select=ticket_date&order=ticket_date.desc&limit=1`).catch(()=>[])]);
+      const d=[r&&r[0]&&r[0].date,t&&t[0]&&t[0].ticket_date].filter(Boolean).map(x=>String(x).slice(0,10)).sort().pop();
+      if(d){setDate(d);setHint("From the last daily report / T&M ticket on this job.");}}catch(e){}
+  })();},[project.id]);
+  async function go(){
+    setBusy(true);setErr("");
+    const m=parseInt(months);const w={last_day_on_site:date||null,warranty_months:isNaN(m)?WARRANTY_DEFAULT_MONTHS:m,warranty_notes:notes.trim()||null,warranty_notified_at:null};
+    try{
+      let res;
+      try{res=await API.projects.update(project.id,{status:"archived",...w});}
+      catch(e){
+        if(!/last_day_on_site|warranty|42703|column/i.test(String(e.message)))throw e;
+        res=await API.projects.update(project.id,{status:"archived"});
+        aimeToast("Job archived. The warranty date wasn't saved — run warranty_migration.sql in Supabase to turn on warranty tracking.",{kind:"error"});
+      }
+      const u=Array.isArray(res)?res[0]:res;onDone(u||{...project,status:"archived",...w});
+    }catch(e){setErr(e.message);setBusy(false);}
+  }
+  const preview=warrantyInfo({last_day_on_site:date,warranty_months:months});
+  return(<div onClick={onClose} style={{position:"fixed",inset:0,zIndex:400,background:"rgba(0,0,0,0.8)",display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+    <div onClick={e=>e.stopPropagation()} style={{...cardS,width:"100%",maxWidth:460,padding:20}}>
+      <div style={{fontSize:17,fontWeight:900,color:T.text,marginBottom:4}}>📦 Archive {project.name}</div>
+      <div style={{fontSize:12.5,color:T.muted,marginBottom:14,lineHeight:1.5}}>The job moves to the Archived list. Nothing is deleted, and you can restore it any time.</div>
+      <label style={lbl}>Last day on site</label>
+      <input type="date" value={date} onChange={e=>setDate(e.target.value)} style={{...inp,marginBottom:4}}/>
+      <div style={{fontSize:11,color:T.muted,marginBottom:12}}>{hint||"The warranty starts from this date."}</div>
+      <label style={lbl}>Warranty</label>
+      <select value={months} onChange={e=>setMonths(e.target.value)} style={{...inpSel,marginBottom:12}}>
+        <option value="12">1 year (standard)</option><option value="18">18 months</option><option value="24">2 years</option><option value="6">6 months</option><option value="0">No warranty</option>
+      </select>
+      <label style={lbl}>Warranty notes (optional)</label>
+      <textarea value={notes} onChange={e=>setNotes(e.target.value)} rows={2} placeholder="Exclusions, what's covered, customer contact…" style={{...inp,resize:"vertical",marginBottom:12}}/>
+      {preview&&!preview.none&&<div style={{fontSize:12.5,color:T.green,background:T.green+"14",border:`1px solid ${T.green}40`,borderRadius:10,padding:"8px 12px",marginBottom:12}}>🛡️ Warranty runs until <b>{fmtDate(preview.end)}</b>. PMs get an alert 30 days before it ends.</div>}
+      {err&&<div style={{color:T.red,fontSize:12,marginBottom:8}}>{err}</div>}
+      <div style={{display:"flex",gap:8}}>
+        <button onClick={go} disabled={busy||!date} style={{...primBtn,flex:2,borderRadius:12,opacity:busy||!date?0.5:1}}>{busy?"Archiving…":"📦 Archive job"}</button>
+        <button onClick={onClose} style={{...ghostBtn,flex:1,borderRadius:12}}>Cancel</button>
+      </div>
+    </div>
+  </div>);
+}
+/* Once a day, PMs/admins who open the app claim and send the 30-day warnings.
+   The PATCH only succeeds for a job nobody has warned about yet, so two
+   people opening the app at once can't send it twice. */
+function WarrantyWatch({user}){
+  useEffect(()=>{
+    if(!user||!(user.role==="admin"||user.role==="pm"))return;
+    const key="aime_warranty_check";let last=0;try{last=+localStorage.getItem(key)||0;}catch(e){}
+    if(Date.now()-last<20*3600000)return;
+    const t=setTimeout(async()=>{
+      try{localStorage.setItem(key,String(Date.now()));}catch(e){}
+      try{
+        const soon=new Date(Date.now()+400*86400000).toISOString().slice(0,10);
+        const rows=await sb(`/projects?last_day_on_site=not.is.null&warranty_notified_at=is.null&select=id,name,client,division,last_day_on_site,warranty_months&limit=500`,{silent:true})||[];
+        for(const p of rows){
+          const w=warrantyInfo(p);if(!w||w.none||w.status!=="expiring")continue;
+          const claimed=await sb(`/projects?id=eq.${p.id}&warranty_notified_at=is.null`,{method:"PATCH",body:{warranty_notified_at:new Date().toISOString()},prefer:"return=representation",silent:true}).catch(()=>[]);
+          if(!Array.isArray(claimed)||!claimed.length)continue;
+          const ppl=await notifPeople();const admins=ppl.filter(x=>x.role==="admin").map(x=>x.name);
+          await notify("warranty",`⏳ Warranty ending: ${p.name}`,`${p.name}${p.client?` (${p.client})`:""} — warranty ends ${fmtDate(w.end)}, ${w.days} day${w.days===1?"":"s"} from now.`,{to:[...await pmsForDivision(p.division),...admins]});
+        }
+      }catch(e){}
+    },15000);
+    return()=>clearTimeout(t);
+  },[user?.name]);
+  return null;
+}
+
 function InfoTab({project,user,onEdit,onArchive,onDelete}){
   return(<div>
     <div style={cardS}>{[["Division",project.division],["Client",project.client],["Location",project.location],["AFE No.",project.afe],["Work Order",project.work_order],["Start Date",fmtDate(project.start_date)],["Status",project.status],["Created By",project.created_by]].map(([l,v])=>v?(<div key={l} style={{display:"flex",justifyContent:"space-between",padding:"11px 0",borderBottom:`1px solid ${T.border}`}}><span style={{fontSize:13,color:T.muted}}>{l}</span><span style={{fontSize:13,fontWeight:600}}>{v}</span></div>):null)}</div>
     {project.notes&&<div style={{...cardS,marginTop:12}}><div style={{fontSize:11,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",marginBottom:8}}>Notes</div><div style={{fontSize:14,color:T.sub,lineHeight:1.6}}>{project.notes}</div></div>}
+    <WarrantyCard project={project}/>
     {can(user,"edit_job")&&<div style={{marginTop:16,display:"flex",flexDirection:"column",gap:10}}><button onClick={onEdit} style={{...ghostBtn,width:"100%",textAlign:"center"}}>✏️ Edit Job</button><button onClick={onArchive} style={{...ghostBtn,width:"100%",textAlign:"center",color:T.muted}}>{project.status==="active"?"📦 Archive Job":"♻️ Restore Job"}</button><button onClick={onDelete} style={{...dangerBtn}}>🗑 Delete Job Permanently</button></div>}
   </div>);
 }
@@ -10190,7 +10402,7 @@ function UserManagementScreen({onBack,currentUser,user,embedded}){
     setSaving(false);
   }
 
-  async function remove(id){if(!window.confirm("Remove this user profile?"))return;try{await API.userProfiles.remove(id);await load();}catch(e){setErr(e.message);}}
+  async function remove(id){if(!await confirmDanger("Remove this user profile? They won't be able to sign in.",{title:"Remove user?",okLabel:"Remove user"}))return;try{await API.userProfiles.remove(id);await load();}catch(e){setErr(e.message);}}
 
   const profileMap={};profiles.forEach(p=>profileMap[p.name]=p);
   const allNames=[...new Set([...NAMES,...profiles.map(p=>p.name)])].sort();
@@ -13269,7 +13481,7 @@ function BidDetail({bidId,user,onBack,onChanged,backLabel}){
       setFamily(fs=>fs.map(f=>({...f,is_primary:f.id===bid.id,...(f.id===bid.id?carry:{})})));setBid(b=>({...b,is_primary:true,...carry}));
     }catch(e){setErr(/is_primary/.test(String(e.message))?"Run primary_estimate_migration.sql first.":e.message);}
   }
-  async function removeEst(){if(!bid.parent_id)return;if(!window.confirm(`Delete "${bid.estimate_label}" and everything in it? This cannot be undone.`))return;
+  async function removeEst(){if(!bid.parent_id)return;if(!await confirmDanger(`Delete "${bid.estimate_label}" and everything in it?`))return;
     try{await API.estimates.remove(bid.id);await load(bid.parent_id);onChanged&&onChanged();}catch(e){setErr(e.message);}}
 
   async function patch(body){
@@ -15975,7 +16187,7 @@ function BidEditor({bid,user,onClose,onSaved,onErr}){
   }
 
   async function del(){
-    if(!window.confirm("Delete this bid permanently?"))return;
+    if(!await confirmDanger("Delete this bid and its estimates? It goes to the trash bin, where an admin can restore it for 60 days.",{title:"Delete this bid?",okLabel:"Delete bid"}))return;
     try{ await API.estimates.remove(bid.id); onSaved(); }
     catch(e){ onErr&&onErr(e.message); }
   }
@@ -16080,8 +16292,12 @@ function ProjectDetail({project:initP,user,onBack,onProjectUpdated,isOnline=true
     }catch(e){setErr(e.message||"Save failed");}
     setProjSaving(false);
   }
-  async function archiveProject(){if(!window.confirm(project.status==="active"?"Archive this job?":"Restore?"))return;await updateProject({status:project.status==="active"?"archived":"active"});onBack();}
-  async function deleteProject(){if(!window.confirm("Permanently delete this job and ALL its data? This cannot be undone."))return;if(!window.confirm("Are you sure? All reports, photos, time cards and safety logs will be deleted."))return;try{await API.projects.remove(project.id);onBack();}catch(e){setErr(e.message);}}
+  const [archiving,setArchiving]=useState(false);
+  async function archiveProject(){
+    if(project.status==="active"){setArchiving(true);return;}
+    if(!window.confirm("Restore this job to the Active list?"))return;await updateProject({status:"active"});onBack();
+  }
+  async function deleteProject(){if(!await confirmDanger("Delete this job and ALL its data (reports, photos, time cards, safety logs)? It goes to the trash bin, where an admin can restore it for 60 days.",{title:"Delete this job?",okLabel:"Delete job"}))return;try{await API.projects.remove(project.id);onBack();}catch(e){setErr(e.message);}}
 
   const tot=reports.reduce((s,r)=>{const t=reportTotals(r,rateDivOf(project));return{l:s.l+t.labor,e:s.e+t.equip,m:s.m+t.mats,g:s.g+t.grand};},{l:0,e:0,m:0,g:0});
 
@@ -16205,6 +16421,7 @@ function ProjectDetail({project:initP,user,onBack,onProjectUpdated,isOnline=true
         {!loading&&tab==="photos"   &&can(user,"photos")      &&<PhotosTab projectId={project.id} photos={photos} onRefresh={()=>load(true)} onErr={setErr}/>}
         {!loading&&tab==="weather"  &&can(user,"weather")     &&<WeatherTab projectId={project.id} project={project} weather={weather} onRefresh={()=>load(true)} onErr={setErr}/>}
         {!loading&&tab==="info"     &&<InfoTab project={project} user={user} onEdit={()=>setEditProject(true)} onArchive={archiveProject} onDelete={deleteProject}/>}
+        {archiving&&<ArchiveJobDialog project={project} onClose={()=>setArchiving(false)} onDone={(u)=>{setArchiving(false);setProject(u);onProjectUpdated&&onProjectUpdated(u);onBack();}}/>}
       </div>
     </div>
   );
@@ -17344,7 +17561,7 @@ function ManufacturingJobBoard({user,onBack,onSelectJob}){
     try{await API.mfg.jobs.update(id,{status:status==="active"?"on_hold":"active"});await load();}catch(e){console.error("MFG error:",e.message||e);}
   }
   async function deleteJob(id){
-    if(!window.confirm("Permanently delete this job and ALL its data? This cannot be undone."))return;
+    if(!await confirmDanger("Delete this job and ALL its data (reports, tickets, time cards, files)? It goes to the trash bin, where an admin can restore it for 60 days.",{title:"Delete this job?",okLabel:"Delete job"}))return;
     try{await API.mfg.jobs.remove(id);await load();}catch(e){alert("Error: "+e.message);}
   }
 
@@ -17821,7 +18038,7 @@ function ShopInventoryParts({user,onErr,onOpenJob}){
   async function delTxn(t){if(!window.confirm("Delete this inventory entry?"))return;try{await API.mfg.inventoryTxns.remove(t.id);await load();}catch(e){onErr(e.message);}}
   async function delItem(it){
     const o=calc[it.id];if(o&&o.uses.length){onErr(`${it.part_number} is on the BOM of ${o.uses.length} assembl${o.uses.length===1?"y":"ies"} — remove it there first.`);return;}
-    if(!window.confirm(`Delete ${it.part_number} and its whole history from inventory?`))return;
+    if(!await confirmDanger(`Delete ${it.part_number} and its whole history from inventory?`))return;
     try{await API.mfg.inventory.remove(it.id);await load();}catch(e){onErr(e.message);}
   }
   function printStock(){
@@ -22021,6 +22238,10 @@ function AppInner(){
           }
           removeFromQueue(item.qid); synced++;
         }
+        else if(item.type==="photo"){
+          await API.photos.create(item.data);
+          removeFromQueue(item.qid); synced++;
+        }
         else{
           // Unknown type from an older build — drop it rather than retry forever.
           removeFromQueue(item.qid);
@@ -22065,7 +22286,9 @@ function AppInner(){
     <div style={{maxWidth:shellMax(screen),margin:"0 auto",transition:"max-width 0.15s ease",fontFamily:"'DM Sans',system-ui,sans-serif",color:T.text,background:T.bg,minHeight:"100vh"}}>
       <AnnouncementBanner user={user}/>
       <UpdateWatcher/>
+      <AimeDialogHost/>
       <TrashAutoPurge user={user}/>
+      <WarrantyWatch user={user}/>
       {syncMsg&&<div style={{background:T.green,color:"#000",padding:"10px 16px",fontSize:13,fontWeight:700,textAlign:"center"}}>{syncMsg}</div>}
       {err&&<div style={{background:T.red,color:"#fff",padding:"8px 16px",fontSize:12,cursor:"pointer"}} onClick={()=>setErr("")}>{err} ✕</div>}
       {!user&&restoring&&(
@@ -23517,7 +23740,7 @@ function InvoiceList({project,mfgJob,user,onNew,onOpen,onErr}){
   useEffect(()=>{load();},[ownerId]);
 
   async function del(inv){
-    if(!window.confirm(`Delete invoice ${inv.invoice_no||""}? The daily reports, T&M tickets and vendor invoices on it go back to "not billed" so they can be put on another invoice.`))return;
+    if(!await confirmDanger(`Delete invoice ${inv.invoice_no||""}? The daily reports, T&M tickets and vendor invoices on it go back to "not billed" so they can be put on another invoice.`))return;
     try{ await releaseInvoiceSources(inv,user).catch(()=>{}); await API.invoices.remove(inv.id); await load(); }catch(e){ onErr&&onErr(e.message); }
   }
 
@@ -24631,7 +24854,7 @@ function PayAppList({project,user,onNew,onOpen,onErr}){
   useEffect(()=>{load();},[project.id]);
 
   async function del(a){
-    if(!window.confirm(`Delete Application No. ${a.app_no}?${a.id?" Any invoice created from it will be voided.":""}`))return;
+    if(!await confirmDanger(`Delete Application No. ${a.app_no}?${a.id?" Any invoice created from it will be voided.":""}`,{title:"Delete this pay application?"}))return;
     try{
       const inv=(await sb(`/job_invoices?pay_app_id=eq.${a.id}&limit=1`).catch(()=>[]))||[];
       for(const i of inv)await API.invoices.update(i.id,{status:"void",updated_at:new Date().toISOString()}).catch(()=>{});
