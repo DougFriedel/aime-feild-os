@@ -2136,7 +2136,7 @@ function ReceiptMigrationTool(){
 
 
 /* ── Accounting: AP Invoices + approved time cards for payroll ── */
-function AccountingScreen({user,projects,onBack}){
+function AccountingScreen({user,projects,onBack,initialQ}){
   const [tab,setTab]=useState("ap");
   return(<div style={{background:T.bg,minHeight:"100vh",fontFamily:"inherit",color:T.text}}>
     <TopBar title="💵 Accounting" onBack={onBack}/>
@@ -2145,7 +2145,7 @@ function AccountingScreen({user,projects,onBack}){
         {[["ap","🧾 AP Invoices"],["timecards","⏱️ Time Cards (approved)"]].map(([id,l])=>(
           <button key={id} onClick={()=>setTab(id)} style={{flex:1,padding:"9px",background:tab===id?T.teal:"none",color:tab===id?"#000":T.muted,border:"none",borderRadius:10,fontSize:13,fontWeight:800,cursor:"pointer",fontFamily:"inherit"}}>{l}</button>))}
       </div>
-      {tab==="ap"&&<ApInvoicesScreen user={user} projects={projects} embedded/>}
+      {tab==="ap"&&<ApInvoicesScreen user={user} projects={projects} embedded initialQ={initialQ}/>}
       {tab==="timecards"&&<TimeCardsScreen user={user} projects={projects} embedded approvedOnly readOnly={user.role!=="admin"}/>}
     </div>
   </div>);
@@ -2519,12 +2519,12 @@ function ApUnbilledSummary({user,projects,division}){
   );
 }
 
-function ApInvoicesScreen({user,projects,onBack,embedded}){
+function ApInvoicesScreen({user,projects,onBack,embedded,initialQ}){
   const canEnter=can(user,"ap_enter"),canApprove=can(user,"ap_approve"),canProcess=can(user,"ap_process");
   const canFinal=isApFinalApprover(user);
   const [rows,setRows]=useState([]);const [mfgJobs,setMfgJobs]=useState([]);const [pms,setPms]=useState([]);const [loading,setLoading]=useState(true);const [err,setErr]=useState("");
-  const [tab,setTab]=useState(canFinal?"pm_approved":canApprove&&!canEnter?"entered":"all");const [q,setQ]=useState("");const [open,setOpen]=useState(null);const [showNew,setShowNew]=useState(false);
-  const [onlyMine,setOnlyMine]=useState(canApprove&&!canEnter&&!canFinal);
+  const [tab,setTab]=useState(initialQ?"all":canFinal?"pm_approved":canApprove&&!canEnter?"entered":"all");const [q,setQ]=useState(initialQ||"");const [open,setOpen]=useState(null);const [showNew,setShowNew]=useState(false);
+  const [onlyMine,setOnlyMine]=useState(!initialQ&&canApprove&&!canEnter&&!canFinal);
   const [showReport,setShowReport]=useState(false);
   const [sel,setSel]=useState([]);const [bulkDiv,setBulkDiv]=useState("");const [bulkBusy,setBulkBusy]=useState(false);
   async function load(){setLoading(true);try{const [r,m,u]=await Promise.all([sb("/ap_invoices?select=*&order=created_at.desc&limit=3000"),API.mfg.jobs.list().catch(()=>[]),API.userProfiles.list().catch(()=>[])]);
@@ -3869,7 +3869,80 @@ function MigrationBanner({user}){
     <div style={{fontSize:11,color:T.muted,marginTop:4}}>Until then: {[...new Set(missing.map(m=>m.why))].join("; ")} won't save correctly.</div>
   </div>);
 }
-function DivisionScreen({user,projects,onSelect,onLogout,onCrew,onDash,onTimeCards,onEstimating,onApInvoices,onMyHours,onActivity,onTraining,onMyTraining,onNotifications,notifCount,isOnline,pendingCount,onSync}){
+/* ── Search everything ──
+   One box across jobs, shop jobs, T&M tickets, daily reports, invoices,
+   vendor invoices, estimates, change orders and RFIs. Each group is its own
+   small query (8 rows max) so one missing table can't break the rest, and
+   people only see the groups their role can open. */
+const searchSafe=(q)=>String(q||"").replace(/[,()*"\\%]/g," ").trim().replace(/\s+/g," ");
+const SEARCH_GROUPS=[
+  {id:"job",icon:"🏗️",label:"Jobs",can:()=>true,
+   q:(s)=>`/projects?or=(name.ilike.*${s}*,client.ilike.*${s}*,afe.ilike.*${s}*,work_order.ilike.*${s}*,location.ilike.*${s}*)&select=id,name,client,division,afe,work_order,status&order=created_at.desc&limit=8`,
+   row:(r)=>({title:r.name,sub:[r.client,r.division,r.afe&&`AFE ${r.afe}`,r.work_order&&`PO ${r.work_order}`,r.status==="archived"&&"Archived"].filter(Boolean).join(" · "),go:{kind:"project",id:r.id}})},
+  {id:"mfg",icon:"🏭",label:"Shop jobs",can:()=>true,
+   q:(s)=>`/mfg_jobs?or=(job_number.ilike.*${s}*,customer.ilike.*${s}*,description.ilike.*${s}*,po_number.ilike.*${s}*)&select=*&order=created_at.desc&limit=8`,
+   row:(r)=>({title:r.job_number,sub:[r.customer,r.po_number&&`PO ${r.po_number}`,r.status].filter(Boolean).join(" · "),go:{kind:"mfg",row:r}})},
+  {id:"tm",icon:"🧾",label:"T&M tickets",can:(u)=>can(u,"submit_report")||can(u,"view_reports"),
+   q:(s)=>`/tm_tickets?or=(ticket_no.ilike.*${s}*,description.ilike.*${s}*,customer_contact.ilike.*${s}*)&select=id,project_id,ticket_no,ticket_date,description,status,grand_total,projects(name,division)&order=ticket_date.desc&limit=8`,
+   row:(r)=>({title:`T&M #${r.ticket_no||"—"} · ${r.projects?.name||"Job"}`,sub:[r.ticket_date&&fmtDate(r.ticket_date),r.description&&String(r.description).slice(0,60),r.status].filter(Boolean).join(" · "),go:{kind:"project",id:r.project_id,tab:"tm"}})},
+  {id:"report",icon:"📋",label:"Daily reports",can:(u)=>can(u,"submit_report")||can(u,"view_reports"),
+   q:(s)=>`/daily_reports_light?report_no=ilike.*${s}*&select=id,project_id,report_no,date,status,submitted_by,projects(name,division)&order=date.desc&limit=8`,
+   row:(r)=>({title:`Report #${r.report_no} · ${r.projects?.name||"Job"}`,sub:[r.date&&fmtDate(r.date),r.submitted_by,r.status].filter(Boolean).join(" · "),go:{kind:"project",id:r.project_id,tab:"reports"}})},
+  {id:"inv",icon:"💰",label:"Customer invoices",can:(u)=>can(u,"billing"),
+   q:(s)=>`/job_invoices?or=(invoice_no.ilike.*${s}*,bill_to.ilike.*${s}*,description.ilike.*${s}*)&select=id,project_id,mfg_job_id,invoice_no,invoice_date,bill_to,total,status,projects(name)&order=invoice_date.desc&limit=8`,
+   row:(r)=>({title:`Invoice ${r.invoice_no||"—"}${r.projects?.name?` · ${r.projects.name}`:""}`,sub:[r.bill_to,r.invoice_date&&fmtDate(r.invoice_date),r.total!=null&&apMoney(r.total),r.status].filter(Boolean).join(" · "),go:r.project_id?{kind:"project",id:r.project_id,tab:"billing"}:null})},
+  {id:"ap",icon:"💵",label:"Vendor invoices",can:(u)=>can(u,"ap_enter")||can(u,"ap_approve")||can(u,"ap_process")||isApFinalApprover(u),
+   q:(s)=>`/ap_invoices?or=(vendor.ilike.*${s}*,invoice_no.ilike.*${s}*,description.ilike.*${s}*)&select=id,vendor,invoice_no,invoice_date,amount,status&order=created_at.desc&limit=8`,
+   row:(r)=>({title:`${r.vendor||"Vendor"} · #${r.invoice_no||"—"}`,sub:[r.invoice_date&&fmtDate(r.invoice_date),apMoney(r.amount),(AP_STATUS[r.status]||{}).l||r.status].filter(Boolean).join(" · "),go:{kind:"ap",q:r.invoice_no||r.vendor||""}})},
+  {id:"bid",icon:"📐",label:"Estimates & bids",can:(u)=>canEstimate(u),
+   q:(s)=>`/estimates?or=(name.ilike.*${s}*,project_number.ilike.*${s}*,quote_number.ilike.*${s}*,requester_company.ilike.*${s}*)&select=id,parent_id,name,project_number,quote_number,requester_company,division,status&order=created_at.desc&limit=8`,
+   row:(r)=>({title:r.name||"Untitled bid",sub:[r.project_number||r.quote_number,r.requester_company,r.division,r.status].filter(Boolean).join(" · "),go:{kind:"bid",id:r.parent_id||r.id}})},
+  {id:"co",icon:"📝",label:"Change orders",can:(u)=>can(u,"billing")||can(u,"approve_report"),
+   q:(s)=>`/change_orders?or=(co_number.ilike.*${s}*,description.ilike.*${s}*)&select=id,project_id,co_number,description,amount,status,projects(name)&order=created_at.desc&limit=8`,
+   row:(r)=>({title:`${r.co_number||"CO"} · ${r.projects?.name||"Job"}`,sub:[r.description&&String(r.description).slice(0,60),r.amount!=null&&apMoney(r.amount),r.status].filter(Boolean).join(" · "),go:{kind:"project",id:r.project_id,tab:"co"}})},
+  {id:"rfi",icon:"❓",label:"RFIs",can:(u)=>can(u,"billing")||can(u,"approve_report"),
+   q:(s)=>`/rfis?or=(rfi_number.ilike.*${s}*,question.ilike.*${s}*)&select=id,project_id,rfi_number,question,status,projects(name)&order=created_at.desc&limit=8`,
+   row:(r)=>({title:`${r.rfi_number||"RFI"} · ${r.projects?.name||"Job"}`,sub:[r.question&&String(r.question).slice(0,70),r.status].filter(Boolean).join(" · "),go:{kind:"project",id:r.project_id,tab:"rfi"}})},
+];
+function SearchScreen({user,onBack,onOpen}){
+  const [q,setQ]=useState("");const [res,setRes]=useState({});const [busy,setBusy]=useState(false);
+  const groups=SEARCH_GROUPS.filter(g=>{try{return g.can(user);}catch(e){return false;}});
+  useEffect(()=>{
+    const s=searchSafe(q);if(s.length<2){setRes({});setBusy(false);return;}
+    let alive=true;setBusy(true);
+    const t=setTimeout(async()=>{
+      const enc=encodeURIComponent(s);
+      const out={};
+      await Promise.all(groups.map(async g=>{try{const rows=await sb(g.q(enc),{silent:true});out[g.id]=(Array.isArray(rows)?rows:[]).map(g.row);}catch(e){out[g.id]=[];}}));
+      if(alive){setRes(out);setBusy(false);}
+    },300);
+    return()=>{alive=false;clearTimeout(t);};
+  },[q]);
+  const total=Object.values(res).reduce((a,l)=>a+(l?l.length:0),0);
+  return(<div style={{background:T.bg,minHeight:"100vh",fontFamily:"inherit",color:T.text}}>
+    <TopBar title="🔍 Search" onBack={onBack}/>
+    <div style={{padding:"14px 16px 100px"}}>
+      <input autoFocus value={q} onChange={e=>setQ(e.target.value)} placeholder="Job #, AFE, PO, ticket #, invoice #, vendor, customer…" style={{...inp,fontSize:16,marginBottom:6}}/>
+      <div style={{fontSize:11.5,color:T.muted,marginBottom:14}}>Searches {groups.map(g=>g.label.toLowerCase()).join(", ")}.</div>
+      {busy&&<Spinner/>}
+      {!busy&&searchSafe(q).length>=2&&total===0&&<div style={{textAlign:"center",color:T.muted,padding:"30px 0",fontSize:13}}>Nothing found for "{q}".</div>}
+      {!busy&&groups.map(g=>{const list=res[g.id]||[];if(!list.length)return null;return(
+        <div key={g.id} style={{marginBottom:16}}>
+          <div style={{fontSize:11,fontWeight:800,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",marginBottom:6}}>{g.icon} {g.label} <span style={{fontWeight:600}}>({list.length}{list.length===8?"+":""})</span></div>
+          {list.map((r,i)=>(
+            <button key={i} disabled={!r.go} onClick={()=>r.go&&onOpen(r.go)} style={{...cardS,width:"100%",textAlign:"left",display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,padding:"11px 13px",marginBottom:6,cursor:r.go?"pointer":"default",fontFamily:"inherit",color:T.text}}>
+              <div style={{minWidth:0}}>
+                <div style={{fontSize:14,fontWeight:700,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{r.title}</div>
+                {r.sub&&<div style={{fontSize:11.5,color:T.muted,marginTop:2,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{r.sub}</div>}
+              </div>
+              {r.go&&<span style={{color:T.muted,fontSize:16,flexShrink:0}}>›</span>}
+            </button>))}
+        </div>);})}
+    </div>
+  </div>);
+}
+
+function DivisionScreen({user,projects,onSelect,onLogout,onCrew,onDash,onTimeCards,onEstimating,onApInvoices,onMyHours,onActivity,onTraining,onMyTraining,onNotifications,notifCount,isOnline,pendingCount,onSync,onSearch}){
   // Manufacturing jobs live in mfg_jobs, not projects, so counting `projects`
   // by division always returned zero for that card.
   const [mfgStats,setMfgStats]=useState(null);
@@ -3970,6 +4043,9 @@ function DivisionScreen({user,projects,onSelect,onLogout,onCrew,onDash,onTimeCar
 
         {/* Shows only when this person has training videos assigned. */}
         {onMyTraining&&<MyTrainingButton user={user} onOpen={onMyTraining}/>}
+
+        {onSearch&&<button onClick={onSearch} style={{...inp,width:"100%",textAlign:"left",color:T.muted,cursor:"pointer",marginBottom:18,display:"flex",alignItems:"center",gap:8,fontFamily:"inherit"}}>
+          <span>🔍</span><span>Search jobs, tickets, invoices, vendors…</span></button>}
 
         <div style={{marginBottom:24}}>
           <div style={{fontSize:22,fontWeight:900,color:T.text,letterSpacing:"-0.5px",marginBottom:4}}>Select Division</div>
@@ -16253,10 +16329,10 @@ function BidEditor({bid,user,onClose,onSaved,onErr}){
 
 function EmailSummaryModal({user,projects,onClose}){return(<div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.8)',display:'flex',alignItems:'center',justifyContent:'center',zIndex:200}}><div style={{background:T.card,borderRadius:16,padding:24,maxWidth:400,width:'90%'}}><div style={{fontSize:16,fontWeight:800,color:T.text,marginBottom:12}}>📧 Email Summary</div><button onClick={onClose} style={{...primBtn,borderRadius:12}}>Close</button></div></div>);}
 
-function ProjectDetail({project:initP,user,onBack,onProjectUpdated,isOnline=true,onErr:onErrProp,onRefresh}){
+function ProjectDetail({project:initP,user,onBack,onProjectUpdated,isOnline=true,onErr:onErrProp,onRefresh,initialTab}){
   const [project,setProject]=useState(initP);
   const [reports,setReports]=useState([]);const [safety,setSafety]=useState([]);const [photos,setPhotos]=useState([]);const [weather,setWeather]=useState([]);
-  const [tab,setTab]=useState("reports");
+  const [tab,setTab]=useState(initialTab||"reports");
   const [reportView,setReportView]=useState("daily");  // daily | completed
   const [showTMForm,setShowTMForm]=useState(false);
   const [editingTicket,setEditingTicket]=useState(null);const [loading,setLoading]=useState(true);const [err,setErr]=useState("");
@@ -16266,7 +16342,7 @@ function ProjectDetail({project:initP,user,onBack,onProjectUpdated,isOnline=true
   const divMeta=DIV_META[project.division]||{color:T.orange,icon:"🏗️"};
 
   async function load(silent=false){if(!silent)setLoading(true);try{const[reps,saf,phs,wx]=await Promise.all([API.reports.forProject(project.id),API.safety.forProject(project.id),API.photos.forProject(project.id),API.weather.forProject(project.id)]);setReports(reps||[]);setSafety(saf||[]);setPhotos(phs||[]);setWeather(wx||[]);}catch(e){setErr(e.message);}if(!silent)setLoading(false);}
-  useEffect(()=>{load();const firstTab=visibleTabs[0]?.id||"info";setTab(firstTab);},[project.id]);
+  useEffect(()=>{load();const firstTab=visibleTabs[0]?.id||"info";setTab(initialTab&&visibleTabs.some(t=>t.id===initialTab)?initialTab:firstTab);},[project.id]);
 
   async function saveReport(d){try{const{rental_equipment,...dbData}=d;let saved=null;try{saved=await API.reports.create({...dbData,rental_equipment,project_id:project.id});}catch(colErr){if(colErr.message&&colErr.message.includes("rental_equipment")){saved=await API.reports.create({...dbData,project_id:project.id});}else{throw colErr;}}if(!saved)throw new Error("Save failed");await load(true);setScreen("detail");return Array.isArray(saved)?saved[0]:saved;}catch(e){setErr(e.message);}}
   async function deleteReport(id){try{await deleteReportEverywhere(id,user);setActiveReport(null);await load(true);setScreen("detail");}catch(e){setErr(e.message);}}
@@ -22061,6 +22137,9 @@ function AppInner(){
   // ?bid=<id> opens that bid straight away (links from the job's Estimate tab and review emails)
   const [deepBidId]              = useState(()=>new URLSearchParams(window.location.search).get("bid"));
   const [screen,setScreen]       = useState(deepBidId?"estimating":"division");
+  const [bidOpenId,setBidOpenId] = useState(null);     // set by Search
+  const [apSearch,setApSearch]   = useState("");       // set by Search
+  const [jobTab,setJobTab]       = useState(null);     // set by Search
   const [selectedDiv,setSelectedDiv] = useState(null);
   const [selectedProject,setSelectedProject] = useState(null);
   const [selectedMfgJob,setSelectedMfgJob]   = useState(null);
@@ -22304,7 +22383,19 @@ function AppInner(){
           onMyHours={()=>setScreen("myHours")} onActivity={()=>setScreen("activity")}
           onTraining={()=>setScreen("training")} onMyTraining={()=>setScreen("myTraining")}
           onNotifications={()=>setScreen("notifications")} notifCount={notifCount}
-          isOnline={isOnline} pendingCount={pendingCount} onSync={syncQueue}/>
+          isOnline={isOnline} pendingCount={pendingCount} onSync={syncQueue} onSearch={()=>setScreen("search")}/>
+      )}
+      {user&&screen==="search"&&(
+        <SearchScreen user={user} onBack={()=>setScreen("division")} onOpen={async(g)=>{
+          if(g.kind==="project"){
+            let pr=projects.find(x=>x.id===g.id);
+            if(!pr){try{const r=await sb(`/projects?id=eq.${g.id}&select=*`);pr=Array.isArray(r)?r[0]:null;}catch(e){}}
+            if(!pr){setErr("That job couldn't be opened.");return;}
+            setSelectedDiv(pr.division);setJobTab(g.tab||null);setSelectedProject(pr);setScreen("detail");
+          }else if(g.kind==="mfg"){setSelectedDiv("Manufacturing");setSelectedMfgPart(null);setSelectedMfgJob(g.row);setScreen("jobs");}
+          else if(g.kind==="bid"){setBidOpenId(g.id);setScreen("estimating");}
+          else if(g.kind==="ap"){setApSearch(g.q);setScreen("apInvoices");}
+        }}/>
       )}
       {user&&screen==="notifications"&&(
         <div style={{background:T.bg,minHeight:"100vh",fontFamily:"inherit"}}>
@@ -22318,7 +22409,7 @@ function AppInner(){
         <AdminScreen user={user} projects={projects} onBack={()=>setScreen("division")}/>
       )}
       {user&&screen==="apInvoices"&&(can(user,"ap_enter")||can(user,"ap_approve")||can(user,"ap_process")||isApFinalApprover(user))&&(
-        <AccountingScreen user={user} projects={projects} onBack={()=>setScreen("division")}/>
+        <AccountingScreen user={user} projects={projects} initialQ={apSearch} onBack={()=>{setApSearch("");setScreen("division");}}/>
       )}
       {user&&screen==="myHours"&&(
         <MyHoursScreen user={user} onBack={()=>setScreen("division")} onJobs={()=>setScreen("division")}/>
@@ -22330,7 +22421,7 @@ function AppInner(){
         <MyTrainingScreen user={user} onBack={()=>setScreen("division")}/>
       )}
       {user&&screen==="estimating"&&canEstimate(user)&&(
-        <BidBoard user={user} onBack={()=>setScreen("division")} initialOpenId={deepBidId}/>
+        <BidBoard key={bidOpenId||"bids"} user={user} onBack={()=>{setBidOpenId(null);setScreen("division");}} initialOpenId={bidOpenId||deepBidId}/>
       )}
       {user&&screen==="jobs"&&selectedDiv==="Manufacturing"&&!selectedMfgJob&&(
         <ManufacturingJobBoard user={user} onBack={()=>setScreen("division")} onSelectJob={j=>{setSelectedMfgJob(j);setSelectedMfgPart(null);}}/>
@@ -22347,7 +22438,7 @@ function AppInner(){
       )}
       {user&&screen==="detail"&&selectedProject&&(
         <ProjectDetail project={projects.find(p=>p.id===selectedProject.id)||selectedProject}
-          user={user} onBack={()=>setScreen("jobs")} onRefresh={loadProjects}
+          user={user} onBack={()=>{setJobTab(null);setScreen("jobs");}} onRefresh={loadProjects} initialTab={jobTab}
           onProjectUpdated={async(updated)=>{await loadProjects();setSelectedProject(updated);}}
           onErr={setErr} isOnline={isOnline}/>
       )}
