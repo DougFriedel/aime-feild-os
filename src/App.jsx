@@ -11581,6 +11581,7 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
   const [draft,setDraft]=useState({});
   const [saving,setSaving]=useState(false);
   const [showAdd,setShowAdd]=useState(false);
+  const [addAt,setAddAt]=useState(null);   // worker whose card the add form is open under (null = bottom of page)
   // Holiday pay: one card per worker, N regular hours, no job, approved on creation.
   const [showHol,setShowHol]=useState(false);
   const [hol,setHol]=useState({date:today(),name:"",hours:"8",picked:{},extra:[],addName:""});
@@ -11802,10 +11803,47 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
       const res=await tcCreate(body);
       const row=Array.isArray(res)?res[0]:res;
       setCards(cs=>[row||body,...cs]);
-      setShowAdd(false);
+      setShowAdd(false);setAddAt(null);
       setAdd({worker_name:"",date:today(),project_id:"",mfg_job_id:"",classification:"",reg_hours:"",ot_hours:"",travel_hours:"",reason:""});
     }catch(e){setErr(e.message);}
     setSaving(false);
+  }
+
+  // The hand-entry form. Opened from a worker's "+ Add Day" it shows right
+  // under that worker's card instead of jumping to the bottom of the page.
+  function renderAddForm(){
+    return(<div style={{...cardS,borderLeft:`3px solid ${T.green}`}}>
+            <div style={{fontSize:12,fontWeight:800,color:T.green,marginBottom:10}}>Add Time Card</div>
+            <div style={{display:'grid',gridTemplateColumns:'1.4fr 1fr',gap:8,marginBottom:8}}>
+              <div><label style={lbl}>Employee *</label><input value={add.worker_name} onChange={e=>setAdd(a=>({...a,worker_name:e.target.value}))} placeholder="Full name as on reports" style={inp}/></div>
+              <div><label style={lbl}>Date *</label><input type="date" value={add.date} onChange={e=>setAdd(a=>({...a,date:e.target.value}))} style={inp}/></div>
+            </div>
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8,marginBottom:8}}>
+              <div><label style={lbl}>Field Job</label>
+                <select value={add.project_id} onChange={e=>setAdd(a=>({...a,project_id:e.target.value,mfg_job_id:e.target.value?"":a.mfg_job_id}))} style={inp}>
+                  <option value="">— none —</option>
+                  {projects.filter(p=>p.status==='active').map(p=><option key={p.id} value={p.id}>{p.name}{p.client?` · ${p.client}`:''}</option>)}
+                </select></div>
+              <div><label style={lbl}>Shop Job</label>
+                <select value={add.mfg_job_id} onChange={e=>setAdd(a=>({...a,mfg_job_id:e.target.value,project_id:e.target.value?"":a.project_id}))} style={inp}>
+                  <option value="">— none —</option>
+                  {mfgJobs.filter(j=>j.status==='active').map(j=><option key={j.id} value={j.id}>🏭 {j.job_number}</option>)}
+                </select></div>
+            </div>
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr 1fr',gap:8,marginBottom:8}}>
+              <div><label style={lbl}>Class</label><input value={add.classification} onChange={e=>setAdd(a=>({...a,classification:e.target.value}))} placeholder="Welder" style={inp}/></div>
+              <div><label style={lbl}>Reg</label><input type="number" step="0.25" value={add.reg_hours} onChange={e=>setAdd(a=>({...a,reg_hours:e.target.value}))} style={{...inp,textAlign:'center'}}/></div>
+              <div><label style={lbl}>OT</label><input type="number" step="0.25" value={add.ot_hours} onChange={e=>setAdd(a=>({...a,ot_hours:e.target.value}))} style={{...inp,textAlign:'center'}}/></div>
+              <div><label style={lbl}>Travel</label><input type="number" step="0.25" value={add.travel_hours} onChange={e=>setAdd(a=>({...a,travel_hours:e.target.value}))} style={{...inp,textAlign:'center'}}/></div>
+            </div>
+            <label style={{display:'flex',alignItems:'center',gap:8,marginBottom:10,fontSize:12.5,color:T.sub,cursor:'pointer'}}><input type="checkbox" checked={!!add.rig_day} onChange={e=>setAdd(a=>({...a,rig_day:e.target.checked}))} style={{width:18,height:18,accentColor:T.orange}}/>🚚 Rig pay applies (used own rig)</label>
+            <label style={{display:'flex',alignItems:'center',gap:8,marginBottom:10,fontSize:12.5,color:T.sub,cursor:'pointer'}}><input type="checkbox" checked={!!add.per_diem_day} onChange={e=>setAdd(a=>({...a,per_diem_day:e.target.checked}))} style={{width:18,height:18,accentColor:T.teal}}/>🏨 Per diem applies</label>
+            <div style={{marginBottom:10}}><label style={lbl}>Reason</label><input value={add.reason} onChange={e=>setAdd(a=>({...a,reason:e.target.value}))} placeholder="e.g. No daily report filed 9/18" style={inp}/></div>
+            <div style={{display:'flex',gap:8}}>
+              <button onClick={saveAdd} disabled={saving} style={{...primBtn,flex:2,borderRadius:12,background:T.green,color:'#000',opacity:saving?0.6:1}}>{saving?'Saving…':'Save Card'}</button>
+              <button onClick={()=>{setShowAdd(false);setAddAt(null);}} style={{...ghostBtn,flex:1,textAlign:'center'}}>Cancel</button>
+            </div>
+          </div>);
   }
 
   function renderEntry(c){
@@ -12181,9 +12219,10 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
                     {saving?'Saving…':gridDirty(mine)?'💾 Save Changes':'No changes'}
                   </button>
                   {gridDirty(mine)&&<button onClick={()=>setGrid(g=>{const n={...g};mine.forEach(c=>delete n[c.id]);return n;})} style={{...ghostBtn,flex:1,padding:'10px',fontSize:12}}>Undo</button>}
-                  <button onClick={()=>{setAdd(a=>({...a,worker_name:w.name}));setShowAdd(true);window.scrollTo({top:document.body.scrollHeight,behavior:'smooth'});}}
-                    style={{...ghostBtn,flex:1,fontSize:12,padding:'10px',borderColor:T.green,color:T.green}}>+ Add Day</button>
+                  <button onClick={()=>{if(showAdd&&addAt===w.name){setShowAdd(false);setAddAt(null);return;}setAdd(a=>({...a,worker_name:w.name}));setAddAt(w.name);setShowAdd(true);}}
+                    style={{...ghostBtn,flex:1,fontSize:12,padding:'10px',borderColor:T.green,color:T.green}}>{showAdd&&addAt===w.name?'✕ Close':'+ Add Day'}</button>
                 </div>
+                {showAdd&&addAt===w.name&&<div style={{marginTop:10}}>{renderAddForm()}</div>}
               </>}
             </div>}
           </div>);
@@ -12272,39 +12311,8 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
               <button onClick={()=>setShowHol(false)} style={{...ghostBtn,flex:1,textAlign:'center'}}>Cancel</button>
             </div>
           </div>}
-          {!showAdd&&<button onClick={()=>setShowAdd(true)} style={{...ghostBtn,width:'100%',fontSize:12,borderColor:T.green,color:T.green}}>+ Add Time Card Manually</button>}
-          {showAdd&&<div style={{...cardS,borderLeft:`3px solid ${T.green}`}}>
-            <div style={{fontSize:12,fontWeight:800,color:T.green,marginBottom:10}}>Add Time Card</div>
-            <div style={{display:'grid',gridTemplateColumns:'1.4fr 1fr',gap:8,marginBottom:8}}>
-              <div><label style={lbl}>Employee *</label><input value={add.worker_name} onChange={e=>setAdd(a=>({...a,worker_name:e.target.value}))} placeholder="Full name as on reports" style={inp}/></div>
-              <div><label style={lbl}>Date *</label><input type="date" value={add.date} onChange={e=>setAdd(a=>({...a,date:e.target.value}))} style={inp}/></div>
-            </div>
-            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8,marginBottom:8}}>
-              <div><label style={lbl}>Field Job</label>
-                <select value={add.project_id} onChange={e=>setAdd(a=>({...a,project_id:e.target.value,mfg_job_id:e.target.value?"":a.mfg_job_id}))} style={inp}>
-                  <option value="">— none —</option>
-                  {projects.filter(p=>p.status==='active').map(p=><option key={p.id} value={p.id}>{p.name}{p.client?` · ${p.client}`:''}</option>)}
-                </select></div>
-              <div><label style={lbl}>Shop Job</label>
-                <select value={add.mfg_job_id} onChange={e=>setAdd(a=>({...a,mfg_job_id:e.target.value,project_id:e.target.value?"":a.project_id}))} style={inp}>
-                  <option value="">— none —</option>
-                  {mfgJobs.filter(j=>j.status==='active').map(j=><option key={j.id} value={j.id}>🏭 {j.job_number}</option>)}
-                </select></div>
-            </div>
-            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr 1fr 1fr',gap:8,marginBottom:8}}>
-              <div><label style={lbl}>Class</label><input value={add.classification} onChange={e=>setAdd(a=>({...a,classification:e.target.value}))} placeholder="Welder" style={inp}/></div>
-              <div><label style={lbl}>Reg</label><input type="number" step="0.25" value={add.reg_hours} onChange={e=>setAdd(a=>({...a,reg_hours:e.target.value}))} style={{...inp,textAlign:'center'}}/></div>
-              <div><label style={lbl}>OT</label><input type="number" step="0.25" value={add.ot_hours} onChange={e=>setAdd(a=>({...a,ot_hours:e.target.value}))} style={{...inp,textAlign:'center'}}/></div>
-              <div><label style={lbl}>Travel</label><input type="number" step="0.25" value={add.travel_hours} onChange={e=>setAdd(a=>({...a,travel_hours:e.target.value}))} style={{...inp,textAlign:'center'}}/></div>
-            </div>
-            <label style={{display:'flex',alignItems:'center',gap:8,marginBottom:10,fontSize:12.5,color:T.sub,cursor:'pointer'}}><input type="checkbox" checked={!!add.rig_day} onChange={e=>setAdd(a=>({...a,rig_day:e.target.checked}))} style={{width:18,height:18,accentColor:T.orange}}/>🚚 Rig pay applies (used own rig)</label>
-            <label style={{display:'flex',alignItems:'center',gap:8,marginBottom:10,fontSize:12.5,color:T.sub,cursor:'pointer'}}><input type="checkbox" checked={!!add.per_diem_day} onChange={e=>setAdd(a=>({...a,per_diem_day:e.target.checked}))} style={{width:18,height:18,accentColor:T.teal}}/>🏨 Per diem applies</label>
-            <div style={{marginBottom:10}}><label style={lbl}>Reason</label><input value={add.reason} onChange={e=>setAdd(a=>({...a,reason:e.target.value}))} placeholder="e.g. No daily report filed 9/18" style={inp}/></div>
-            <div style={{display:'flex',gap:8}}>
-              <button onClick={saveAdd} disabled={saving} style={{...primBtn,flex:2,borderRadius:12,background:T.green,color:'#000',opacity:saving?0.6:1}}>{saving?'Saving…':'Save Card'}</button>
-              <button onClick={()=>setShowAdd(false)} style={{...ghostBtn,flex:1,textAlign:'center'}}>Cancel</button>
-            </div>
-          </div>}
+          {!(showAdd&&!addAt)&&<button onClick={()=>{setAddAt(null);setShowAdd(true);}} style={{...ghostBtn,width:'100%',fontSize:12,borderColor:T.green,color:T.green}}>+ Add Time Card Manually</button>}
+          {showAdd&&!addAt&&renderAddForm()}
         </div>}
 
         {/* Individual entries */}
