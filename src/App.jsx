@@ -1446,6 +1446,172 @@ function mondayOf(d){
 function addDays(d,n){const x=new Date(d);x.setDate(x.getDate()+n);return x;}
 const isoOf=(d)=>d.toISOString().slice(0,10);
 
+/* ═══════════════════════════════════════════════════════════════════
+   EMPLOYEE NOTES + REIMBURSEMENTS (My Portal → PM → Foundation)
+   Notes: one per employee per day (time_card_notes). They can add or
+     change it until every card that day is approved. PMs see 💬 in Time
+     Cards and it prints on the timecard report.
+   Reimbursements: employee submits amount + receipt → the division's PMs
+     approve/deny in Time Cards → approved ones go on the Foundation export
+     as REIMB rows (Amount Paid) for the pay period of the expense date.
+   ═══════════════════════════════════════════════════════════════════ */
+const REIMB_CATS=["Fuel","Materials","Tools","Parking / tolls","Meals","Lodging","Other"];
+const REIMB_STATUS={submitted:{l:"Waiting on PM",c:T.yellow},approved:{l:"Approved",c:T.green},denied:{l:"Denied",c:T.red},paid:{l:"Paid",c:T.blue}};
+const rMoney=(n)=>"$"+(parseFloat(n)||0).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+async function loadNotes(names,from,to){
+  try{const q=names?`&worker_name=in.(${names.map(n=>`"${String(n).replace(/"/g,'')}"`).join(",")})`:"";
+    return await sb(`/time_card_notes?date=gte.${from}&date=lte.${to}${q}&select=*&order=date.asc`,{silent:true})||[];}catch(e){return null;}
+}
+async function loadReimb(q){try{return await sb(`/reimbursements?${q}&select=*&order=expense_date.desc&limit=1000`,{silent:true})||[];}catch(e){return null;}}
+
+function DayNote({user,date,note,locked,onSaved}){
+  const [open,setOpen]=useState(false);const [txt,setTxt]=useState(note?.note||"");const [busy,setBusy]=useState(false);const [err,setErr]=useState("");
+  useEffect(()=>{setTxt(note?.note||"");},[note?.id,note?.note]);
+  async function save(){
+    setBusy(true);setErr("");
+    try{
+      const v=txt.trim();let row=null;
+      if(note?.id){
+        if(!v){await sb(`/time_card_notes?id=eq.${note.id}`,{method:"DELETE"});}
+        else{const r=await sb(`/time_card_notes?id=eq.${note.id}`,{method:"PATCH",body:{note:v,updated_at:new Date().toISOString()},prefer:"return=representation"});row=Array.isArray(r)?r[0]:r;}
+      }else if(v){const r=await sb(`/time_card_notes`,{method:"POST",body:{worker_name:user.name,date,note:v},prefer:"return=representation"});row=Array.isArray(r)?r[0]:r;}
+      onSaved(date,row);setOpen(false);
+    }catch(e){setErr(/time_card_notes/.test(String(e.message))?"Notes aren't set up yet — ask your admin to run notes_reimbursements_migration.sql.":e.message);}
+    setBusy(false);
+  }
+  if(!open)return(<div style={{marginTop:8,paddingTop:8,borderTop:`1px solid ${T.border}`,display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:8}}>
+    {note?.note?<div style={{fontSize:12,color:T.sub,lineHeight:1.45,whiteSpace:"pre-wrap"}}>📝 {note.note}</div>:<span/>}
+    {!locked&&<button onClick={()=>setOpen(true)} style={{background:"none",border:`1px solid ${T.border}`,color:T.muted,borderRadius:8,padding:"3px 9px",fontSize:11,cursor:"pointer",fontFamily:"inherit",flexShrink:0}}>{note?.note?"✏️ Edit note":"📝 Add note"}</button>}
+  </div>);
+  return(<div style={{marginTop:8,paddingTop:8,borderTop:`1px solid ${T.border}`}}>
+    <textarea autoFocus value={txt} onChange={e=>setTxt(e.target.value)} rows={2} placeholder="e.g. Left at 2 for a doctor's appointment · Worked through lunch · Missing Thursday" style={{...inp,fontSize:13,resize:"vertical",marginBottom:6}}/>
+    {err&&<div style={{fontSize:11.5,color:T.red,marginBottom:6}}>{err}</div>}
+    <div style={{display:"flex",gap:6}}>
+      <button onClick={save} disabled={busy} style={{...primBtn,flex:2,padding:"8px",fontSize:12.5,borderRadius:10}}>{busy?"Saving…":"Save note"}</button>
+      <button onClick={()=>{setOpen(false);setTxt(note?.note||"");}} style={{...ghostBtn,flex:1,padding:"8px",fontSize:12.5,borderRadius:10}}>Cancel</button>
+    </div>
+    <div style={{fontSize:10.5,color:T.muted,marginTop:5}}>Your PM sees this on your time card. You can change it until the day is approved.</div>
+  </div>);
+}
+
+function MyReimbursements({user,projects,division}){
+  const [list,setList]=useState(null);const [noTable,setNoTable]=useState(false);
+  const [show,setShow]=useState(false);const [busy,setBusy]=useState(false);const [err,setErr]=useState("");
+  const blank={expense_date:today(),category:"Fuel",description:"",amount:"",project_id:"",file:null};
+  const [f,setF]=useState(blank);
+  async function load(){const r=await loadReimb(`worker_name=eq.${encodeURIComponent(user.name)}`);if(r===null){setNoTable(true);setList([]);}else setList(r);}
+  useEffect(()=>{load();},[user.name]);
+  const activeJobs=(projects||[]).filter(p=>p.status!=="archived");
+  async function submit(){
+    setErr("");
+    const amt=parseFloat(f.amount);
+    if(!(amt>0)){setErr("Enter the amount.");return;}
+    if(!f.description.trim()){setErr("Say what it was for.");return;}
+    if(!f.file){setErr("Add a photo of the receipt.");return;}
+    setBusy(true);
+    try{
+      let file=f.file;
+      if(file.type&&file.type.startsWith("image/")){try{const d=await compressImg(file,1600,0.8);file=dataUrlToBlob(d);}catch(e){}}
+      const ext=(file.type||"").includes("pdf")?"pdf":"jpg";
+      const path=`reimbursements/${user.name.replace(/[^A-Za-z0-9]/g,"_")}/${Date.now()}-${Math.random().toString(36).slice(2,7)}.${ext}`;
+      await storageUpload("documents",path,file,file.type||"image/jpeg");
+      const proj=activeJobs.find(p=>p.id===f.project_id);
+      const div=proj?.division||division||null;
+      const body={worker_name:user.name,expense_date:f.expense_date,category:f.category,description:f.description.trim(),amount:Math.round(amt*100)/100,
+        project_id:f.project_id||null,division:div,receipt_path:path,receipt_url:storagePublicUrl("documents",path),status:"submitted"};
+      await sb(`/reimbursements`,{method:"POST",body});
+      try{const to=div?await pmsForDivision(div):[];const ppl=await notifPeople();const admins=ppl.filter(x=>x.role==="admin").map(x=>x.name);
+        await notify("reimbursement",`🧾 Reimbursement request — ${user.name}`,`${rMoney(amt)} · ${f.category} · ${f.description.trim()}${proj?` · ${proj.name}`:""}`,{to:to.length?to:admins});}catch(e){}
+      setF(blank);setShow(false);await load();
+    }catch(e){setErr(/reimbursements/.test(String(e.message))?"Reimbursements aren't set up yet — ask your admin to run notes_reimbursements_migration.sql.":e.message);}
+    setBusy(false);
+  }
+  async function cancel(r){if(!window.confirm("Cancel this reimbursement request?"))return;try{await sb(`/reimbursements?id=eq.${r.id}&status=eq.submitted`,{method:"DELETE"});await load();}catch(e){setErr(e.message);}}
+  const open=(list||[]).filter(r=>r.status==="submitted"||r.status==="approved");
+  return(<div>
+    {noTable&&<div style={{...cardS,marginBottom:12,fontSize:12.5,color:T.orange}}>Reimbursements aren't turned on yet — ask your admin to run notes_reimbursements_migration.sql.</div>}
+    {!show&&!noTable&&<button onClick={()=>{setErr("");setShow(true);}} style={{...primBtn,borderRadius:12,marginBottom:12,background:T.teal,color:"#000"}}>🧾 Request a Reimbursement</button>}
+    {show&&<div style={{...cardS,marginBottom:12,borderLeft:`3px solid ${T.teal}`}}>
+      <div style={{fontSize:14,fontWeight:800,marginBottom:10}}>🧾 New reimbursement</div>
+      <div style={{display:"grid",gridTemplateColumns:"minmax(0,1fr) minmax(0,1fr)",gap:8}}>
+        <div style={{minWidth:0}}><label style={lbl}>Date of purchase</label><input type="date" value={f.expense_date} onChange={e=>setF(x=>({...x,expense_date:e.target.value}))} style={{...inp,minWidth:0,width:"100%",padding:"10px 8px"}}/></div>
+        <div style={{minWidth:0}}><label style={lbl}>Amount</label><input type="number" min="0" step="0.01" inputMode="decimal" value={f.amount} onChange={e=>setF(x=>({...x,amount:e.target.value}))} placeholder="$0.00" style={{...inp,minWidth:0,width:"100%"}}/></div>
+      </div>
+      <label style={{...lbl,marginTop:8}}>What kind</label>
+      <div style={{display:"flex",flexWrap:"wrap",gap:6,marginBottom:8}}>{REIMB_CATS.map(c=><button key={c} onClick={()=>setF(x=>({...x,category:c}))} style={{...ghostBtn,padding:"6px 10px",fontSize:12,borderColor:f.category===c?T.teal:T.border,color:f.category===c?T.teal:T.sub}}>{c}</button>)}</div>
+      <label style={lbl}>What was it for?</label>
+      <input value={f.description} onChange={e=>setF(x=>({...x,description:e.target.value}))} placeholder="e.g. Fuel for generator at Station 4" style={{...inp,marginBottom:8}}/>
+      <label style={lbl}>Job (if it was for a job)</label>
+      <select value={f.project_id} onChange={e=>setF(x=>({...x,project_id:e.target.value}))} style={{...inpSel,marginBottom:8}}>
+        <option value="">— Not for a specific job —</option>
+        {activeJobs.map(p=><option key={p.id} value={p.id}>{p.name}{p.client?` · ${p.client}`:""}</option>)}
+      </select>
+      <label style={lbl}>Receipt photo *</label>
+      <input type="file" accept="image/*,application/pdf" capture="environment" onChange={e=>setF(x=>({...x,file:e.target.files&&e.target.files[0]||null}))} style={{...inp,padding:"8px",marginBottom:4}}/>
+      {f.file&&<div style={{fontSize:11,color:T.green,marginBottom:6}}>✓ {f.file.name}</div>}
+      {err&&<div style={{fontSize:12,color:T.red,margin:"6px 0"}}>{err}</div>}
+      <div style={{display:"flex",gap:8,marginTop:8}}>
+        <button onClick={submit} disabled={busy} style={{...primBtn,flex:2,borderRadius:12,background:T.teal,color:"#000"}}>{busy?"Sending…":"Send to my PM"}</button>
+        <button onClick={()=>{setShow(false);setF(blank);setErr("");}} style={{...ghostBtn,flex:1,borderRadius:12}}>Cancel</button>
+      </div>
+      <div style={{fontSize:10.5,color:T.muted,marginTop:6,lineHeight:1.5}}>Once your PM approves it, it's paid on your paycheck for that week.</div>
+    </div>}
+    {list===null&&<Spinner/>}
+    {list&&list.length===0&&!noTable&&<div style={{textAlign:"center",color:T.muted,fontSize:13,padding:"24px 0"}}>No reimbursements yet.</div>}
+    {list&&list.length>0&&<>
+      {open.length>0&&<div style={{fontSize:12,color:T.muted,marginBottom:8}}>Waiting / approved: <b style={{color:T.text}}>{rMoney(open.reduce((s,r)=>s+(parseFloat(r.amount)||0),0))}</b></div>}
+      {list.map(r=>{const m=REIMB_STATUS[r.status]||{l:r.status,c:T.muted};return(
+        <div key={r.id} style={{...cardS,marginBottom:8,padding:"11px 13px",borderLeft:`3px solid ${m.c}`}}>
+          <div style={{display:"flex",justifyContent:"space-between",gap:10}}>
+            <div style={{minWidth:0}}>
+              <div style={{fontSize:13.5,fontWeight:800}}>{rMoney(r.amount)} <span style={{fontSize:11.5,fontWeight:600,color:T.muted}}>· {r.category}</span></div>
+              <div style={{fontSize:12,color:T.sub,marginTop:2}}>{r.description}</div>
+              <div style={{fontSize:10.5,color:T.muted,marginTop:2}}>{fmtDate(r.expense_date)}{r.receipt_url&&<> · <a href={r.receipt_url} target="_blank" rel="noreferrer" style={{color:T.blue}}>receipt</a></>}</div>
+              {r.status==="denied"&&r.deny_reason&&<div style={{fontSize:11.5,color:T.red,marginTop:4}}>Reason: {r.deny_reason}</div>}
+            </div>
+            <div style={{textAlign:"right",flexShrink:0}}>
+              <span style={pill(m.c)}>{m.l}</span>
+              {r.status==="submitted"&&<div><button onClick={()=>cancel(r)} style={{marginTop:6,background:"none",border:`1px solid ${T.border}`,color:T.muted,borderRadius:8,padding:"2px 8px",fontSize:10.5,cursor:"pointer",fontFamily:"inherit"}}>Cancel</button></div>}
+            </div>
+          </div>
+        </div>);})}
+    </>}
+  </div>);
+}
+
+/* PM side: requests to approve + approved ones in the period, shown in Time Cards. */
+function ReimbursementsBox({user,isOurs,from,to,canEdit,onChange}){
+  const [pending,setPending]=useState([]);const [busy,setBusy]=useState("");const [err,setErr]=useState("");
+  async function load(){const r=await loadReimb(`status=eq.submitted`);setPending((r||[]).filter(x=>isOurs({worker_name:x.worker_name,division:x.division,project_id:x.project_id})));}
+  useEffect(()=>{load();},[from,to]);
+  async function decide(r,ok){
+    let reason=null;
+    if(!ok){reason=window.prompt(`Why is ${r.worker_name}'s ${rMoney(r.amount)} reimbursement denied? (they'll see this)`);if(reason===null)return;}
+    setBusy(r.id);setErr("");
+    try{
+      await sb(`/reimbursements?id=eq.${r.id}`,{method:"PATCH",body:{status:ok?"approved":"denied",decided_by:user.name,decided_at:new Date().toISOString(),deny_reason:reason||null}});
+      try{await notify("reimbursement",`🧾 Reimbursement ${ok?"approved":"denied"} — ${rMoney(r.amount)}`,ok?`${r.category} · ${r.description}. It'll be on your paycheck for that week.`:`${r.category} · ${r.description}${reason?` — ${reason}`:""}`,{to:[r.worker_name]});}catch(e){}
+      setPending(l=>l.filter(x=>x.id!==r.id));onChange&&onChange();
+    }catch(e){setErr(e.message);}
+    setBusy("");
+  }
+  if(!pending.length&&!err)return null;
+  return(<div style={{...cardS,marginBottom:12,borderLeft:`3px solid ${T.teal}`}}>
+    <div style={{fontSize:12,fontWeight:800,color:T.teal,marginBottom:8}}>🧾 Reimbursement requests ({pending.length})</div>
+    {err&&<div style={{fontSize:12,color:T.red,marginBottom:6}}>{err}</div>}
+    {pending.map(r=>(<div key={r.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,padding:"8px 0",borderTop:`1px solid ${T.border}`,flexWrap:"wrap"}}>
+      <div style={{minWidth:0,flex:1}}>
+        <div style={{fontSize:13,fontWeight:700}}>{r.worker_name} · {rMoney(r.amount)} <span style={{fontWeight:500,color:T.muted,fontSize:11.5}}>· {r.category}</span></div>
+        <div style={{fontSize:11.5,color:T.sub}}>{r.description} · {fmtDate(r.expense_date)}{r.receipt_url&&<> · <a href={r.receipt_url} target="_blank" rel="noreferrer" style={{color:T.blue}}>📎 receipt</a></>}</div>
+      </div>
+      {canEdit&&<div style={{display:"flex",gap:6}}>
+        <button onClick={()=>decide(r,true)} disabled={busy===r.id} style={{background:T.green,color:"#000",border:"none",borderRadius:8,padding:"6px 12px",fontSize:12,fontWeight:800,cursor:"pointer"}}>✓ Approve</button>
+        <button onClick={()=>decide(r,false)} disabled={busy===r.id} style={{...ghostBtn,padding:"6px 12px",fontSize:12,color:T.red,borderColor:T.red+"60"}}>✗ Deny</button>
+      </div>}
+    </div>))}
+  </div>);
+}
+
 function MyHoursScreen({user,onBack,onJobs}){
   const [weekStart,setWeekStart]=useState(()=>mondayOf(new Date()));
   const [cards,setCards]=useState([]);
@@ -1464,6 +1630,7 @@ function MyHoursScreen({user,onBack,onJobs}){
   const [myTimeOff,setMyTimeOff]=useState([]);   // every PTO / vacation / holiday card this year, for the Time Off tab
   const [notifs,setNotifs]=useState([]);
   const [printing,setPrinting]=useState(false);
+  const [dayNotes,setDayNotes]=useState({});   // date -> note row
   const yr=new Date().getFullYear();
   // Profile
   const [prof,setProf]=useState(null);const [profSaving,setProfSaving]=useState(false);
@@ -1557,6 +1724,7 @@ function MyHoursScreen({user,onBack,onJobs}){
     setLoading(false);
   }
   useEffect(()=>{load();},[from]);
+  useEffect(()=>{loadNotes([user.name],from,to).then(r=>{const m={};(r||[]).forEach(n=>m[n.date]=n);setDayNotes(m);});},[from,user.name]);
 
   useEffect(()=>{
     API.myTime.crew(user.name).then(r=>setCrew(Array.isArray(r)&&r.length?r[0]:null)).catch(()=>{});
@@ -1702,9 +1870,9 @@ function MyHoursScreen({user,onBack,onJobs}){
 
         {/* Tabs */}
         <div style={{display:"flex",background:T.surface,borderRadius:12,padding:4,marginBottom:14,gap:4}}>
-          {[["cards","⏱️ Hours"],...(TIMEOFF_SELF_REQUEST?[["timeoff","🌴 Time Off"]]:[]),["certs","📁 Docs"],["training","🎓"],["alerts",`🔔${notifs.filter(n=>!n.read).length?" "+notifs.filter(n=>!n.read).length:""}`],["profile","👤"]].map(([id,l])=>(
+          {[["cards","⏱️ Hours"],...(TIMEOFF_SELF_REQUEST?[["timeoff","🌴 Time Off"]]:[]),["reimb","🧾"],["certs","📁 Docs"],["training","🎓"],["alerts",`🔔${notifs.filter(n=>!n.read).length?" "+notifs.filter(n=>!n.read).length:""}`],["profile","👤"]].map(([id,l])=>(
             <button key={id} onClick={()=>setTab(id)}
-              style={{flex:["alerts","profile","training"].includes(id)?0.55:1,padding:"9px 3px",background:tab===id?T.orange:"transparent",
+              style={{flex:["alerts","profile","training","reimb"].includes(id)?0.55:1,padding:"9px 3px",background:tab===id?T.orange:"transparent",
                 color:tab===id?"#000":T.muted,border:"none",borderRadius:9,fontSize:11.5,fontWeight:700,
                 cursor:"pointer",fontFamily:"inherit",whiteSpace:"nowrap"}}>{l}</button>
           ))}
@@ -1856,7 +2024,7 @@ function MyHoursScreen({user,onBack,onJobs}){
             <div style={{fontSize:11,fontWeight:700,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",marginBottom:8}}>Day by Day</div>
             {dayRows.map(d=>(
               <div key={d.date} style={{...cardS,marginBottom:7,padding:"11px 13px",
-                opacity:d.list.length?1:0.45,borderLeft:`3px solid ${d.total>0?T.blue:T.border}`}}>
+                opacity:d.list.length||dayNotes[d.date]?1:0.6,borderLeft:`3px solid ${d.total>0?T.blue:T.border}`}}>
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
                   <div>
                     <span style={{fontSize:13,fontWeight:800,color:T.text}}>{d.label}</span>
@@ -1892,6 +2060,8 @@ function MyHoursScreen({user,onBack,onJobs}){
                     </div>}
                   </div>
                 ))}
+                <DayNote user={user} date={d.date} note={dayNotes[d.date]} locked={d.list.length>0&&d.list.every(e=>e.status==="approved")}
+                  onSaved={(date,row)=>setDayNotes(m=>{const n={...m};if(row)n[date]=row;else delete n[date];return n;})}/>
               </div>
             ))}
 
@@ -1913,6 +2083,7 @@ function MyHoursScreen({user,onBack,onJobs}){
           </>}
         </>}
 
+        {tab==="reimb"&&<MyReimbursements user={user} projects={projects} division={crew?.division||user.division||null}/>}
         {tab==="certs"&&<>
           <EmployeeDocs workerName={user.name} user={user} canManage={false} onErr={setErr}/>
           <div style={{fontSize:11,fontWeight:700,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",margin:"4px 0 8px"}}>Certifications</div>
@@ -2149,7 +2320,7 @@ function ReceiptMigrationTool(){
 const fndN=(x)=>{const v=Math.round((parseFloat(x)||0)*100)/100;return Number.isInteger(v)?String(v):v.toFixed(2);};
 const FND_HEADERS=["Employee","EE Number","Date Worked","Job Number","Cost Code","Hours","Pay Code","Amount Paid"];
 // Defaults = AIME's Foundation earn codes (payroll list 12/23/2026). Cost code 1 for everything.
-const FND_PAY_TYPES=[["reg","Regular hours","REG"],["ot","Overtime hours","OT"],["trv","Travel hours","TRAVE"],["pto","PTO","PERSO"],["sick","Sick","SICK"],["vacation","Vacation","VAC"],["holiday","Holiday","HOL"],["per_diem","Per diem (1 per day)","PER"],["rig","Rig (1 per day)","RIG P"]];
+const FND_PAY_TYPES=[["reg","Regular hours","REG"],["ot","Overtime hours","OT"],["trv","Travel hours","TRAVE"],["pto","PTO","PERSO"],["sick","Sick","SICK"],["vacation","Vacation","VAC"],["holiday","Holiday","HOL"],["per_diem","Per diem (1 per day)","PER"],["rig","Rig (1 per day)","RIG P"],["reimb","Reimbursement","REIMB"]];
 // App name → Foundation EE number + Foundation's "Last, First" name (Employee Condensed List 12/23/2026).
 const FND_EMPLOYEES={"Clay Lau":{"ee":"1","name":"Lau, Gordon C"},"Jamie Cartar":{"ee":"358","name":"Carter, Jamie"},"Ricky Messser":{"ee":"354","name":"Messer, Jr Richard L"},"Ricky Messer":{"ee":"354","name":"Messer, Jr Richard L"},"Amanda Harvey":{"ee":"333","name":"Harvey, Amanda M"},"Allen Fairbrother":{"ee":"118","name":"Fairbrother, Allen C"},"Alan Robinson":{"ee":"276","name":"Robinson, Alan"},"Doug Friedel":{"ee":"125","name":"Friedel, Douglas M"},"Jaden Pugh":{"ee":"346","name":"Pugh, Jaden J"},"Brandon Milano":{"ee":"307","name":"Milano, Brandon J"},"Charles Acree":{"ee":"345","name":"Acree, Charles R"},"Chris Utz":{"ee":"254","name":"Utz, Christopher E"},"Christopher Dean":{"ee":"232","name":"Dean, Christopher"},"Connor Kestner":{"ee":"237","name":"Kestner, Connor L"},"Morgan Schramek":{"ee":"348","name":"Schramek, Morgan E"},"Eric Bowens":{"ee":"128","name":"Bowens, Eric S"},"Jackson Fama":{"ee":"339","name":"Fama, Jackson J"},"Jeff White":{"ee":"301","name":"White, Jeffery"},"Jessica Vance":{"ee":"255","name":"Vance, Jessica"},"John Baier":{"ee":"170","name":"Baier Jr, John D"},"Jordan Gorwell":{"ee":"272","name":"Gorwell, Jordan"},"Josh Gladhill":{"ee":"273","name":"Gladhill, Joshua A"},"Kevin Gabrish":{"ee":"260","name":"Gabrish, Kevin"},"Kurt Batterton":{"ee":"242","name":"Batterton, Kurt W"},"Leo Velez":{"ee":"331","name":"Velez, Leonardo A"},"Mark Hamilton":{"ee":"162","name":"Hamilton, Mark"},"Alejandro Figueroa":{"ee":"334","name":"Figueroa, Alejandro M"},"Matthew Custis":{"ee":"351","name":"Custis, Matthew R"},"Matthew Linton":{"ee":"327","name":"Linton, Matthew"},"Mike Gamble":{"ee":"247","name":"Gamble, Michael L"},"Mike Gamble III":{"ee":"252","name":"Gamble, III Michael L"},"Mike Seiler":{"ee":"344","name":"Seiler, Michael"},"Pat Gorman":{"ee":"303","name":"Gorman, Patrick"},"Paul Howard":{"ee":"249","name":"Howard, Paul"},"Rich Raborg":{"ee":"154","name":"Raborg, Richard L"},"Robert Neslein":{"ee":"263","name":"Neslein Jr, Robert J"},"Roland Long":{"ee":"274","name":"Long, Roland M"},"Steve Kestner":{"ee":"250","name":"Kestner, Steven T"},"Tom Hatfield":{"ee":"326","name":"Hatfield, Thomas"},"Troy Strother":{"ee":"121","name":"Strother, Troy"},"Tyrone Davis":{"ee":"204","name":"Davis, Tyrone"},"Walter Chicas-Luna":{"ee":"312","name":"Chicas-Luna, Walter M"},"Wyatt Gill":{"ee":"130","name":"Gill, Wyatt A"},"Peggy Carver":{"ee":"149","name":"Carver, Peggy A"},"Jacob Geiman":{"ee":"271","name":"Geiman, Jacob A"},"William Polacek":{"ee":"146","name":"Polacek, William"},"Martin Polacek":{"ee":"156","name":"Polacek, Martin F"},"Aidan Sullivan":{"ee":"328","name":"Sullivan, Aidan"},"Shawn Koontz":{"ee":"350","name":"Koontz, Shawn"},"Taylor Calp":{"ee":"352","name":"Calp, Taylor R"},"Richard Messer Jr":{"ee":"354","name":"Messer, Jr Richard L"},"Alexandra Solomon":{"ee":"355","name":"Solomon, Alexandra"},"Samuel Phelps":{"ee":"356","name":"Phelps, Samuel"},"Troy Dunn":{"ee":"357","name":"Dunn, Troy"},"Jamie Carter":{"ee":"358","name":"Carter, Jamie"},"Gaevin Dunnavant":{"ee":"359","name":"Dunnavant, Gaevin"},"Timothy Cochran":{"ee":"360","name":"Cochran, Timothy S"}};
 const FND_DEFAULTS={pay:Object.fromEntries(FND_PAY_TYPES.map(([k,,d])=>[k,d])),rates:{per_diem:"",rig:""},costDefault:"1",costByClass:{},costByJob:{},timeOffJob:"",employees:FND_EMPLOYEES};
@@ -2196,6 +2367,12 @@ function fndBuildRows(cards,{settings,jobNo,eeOf,clsOf}){
   return[...rows.values()].map(r=>({...r,hours:Math.round(r.hours*100)/100}))
     .sort((a,b)=>eeN(a)-eeN(b)||a.employee.localeCompare(b.employee)||a.date.localeCompare(b.date)||String(a.job).localeCompare(String(b.job))||po(a.pay)-po(b.pay));
 }
+// Approved reimbursements → REIMB rows (Amount Paid), dated the day of purchase.
+function fndReimbRows(list,{settings,projMap}){
+  const S=fndMerge(settings);
+  return (list||[]).map(r=>{const fe=fndEmpOf(S,r.worker_name);const job=r.project_id?(projMap[r.project_id]?.name||""):"";
+    return{employee:(fe&&fe.name)||r.worker_name,appName:r.worker_name,ee:(fe&&fe.ee)||"",date:String(r.expense_date).slice(0,10),job,cost:(job&&S.costByJob[job])||S.costDefault||"",hours:0,pay:S.pay.reimb||"REIMB",amount:parseFloat(r.amount)||0,reimbId:r.id};});
+}
 function fndDownload(rows,from,to,kind){
   // Excel date serial (whole day, no time) so Foundation reads a plain date.
   const serial=(iso)=>(Date.UTC(+iso.slice(0,4),+iso.slice(5,7)-1,+iso.slice(8,10))-Date.UTC(1899,11,30))/86400000;
@@ -2213,6 +2390,7 @@ function FoundationExport({user,projects}){
   const [settings,setSettings]=useState(FND_DEFAULTS);const [setId,setSetId]=useState(null);const [noTable,setNoTable]=useState(false);
   const [crew,setCrew]=useState([]);const [noEe,setNoEe]=useState(false);const [mfg,setMfg]=useState([]);
   const [cards,setCards]=useState(null);const [loading,setLoading]=useState(false);const [err,setErr]=useState("");
+  const [reimb,setReimb]=useState([]);
   const [view,setView]=useState("export");const [incExported,setIncExported]=useState(false);const [saving,setSaving]=useState(false);const [msg,setMsg]=useState("");
   const canEdit=user.role==="admin"||user.role==="accounting";
   useEffect(()=>{(async()=>{
@@ -2224,6 +2402,7 @@ function FoundationExport({user,projects}){
   async function load(){
     setLoading(true);setErr("");setMsg("");
     try{setCards(await rlAll(`/time_cards?date=gte.${from}&date=lte.${to}&select=*&order=id.asc`));}catch(e){setErr(e.message);}
+    setReimb(await loadReimb(`expense_date=gte.${from}&expense_date=lte.${to}&status=in.(submitted,approved,paid)`)||[]);
     setLoading(false);
   }
   useEffect(()=>{load();},[from,to]);
@@ -2237,7 +2416,13 @@ function FoundationExport({user,projects}){
   const approved=all.filter(c=>c.status==="approved");
   const already=approved.filter(c=>c.foundation_exported_at);
   const use=incExported?approved:approved.filter(c=>!c.foundation_exported_at);
-  const rows=useMemo(()=>fndBuildRows(use,{settings,jobNo,eeOf:(n)=>crewMap[n]?.ee_number||"",clsOf:(n)=>crewMap[n]?.classification||""}),[use.length,settings,crew,mfg,projects,cards,incExported]);
+  const reimbUse=reimb.filter(r=>r.status==="approved"||(incExported&&r.status==="paid"));
+  const reimbWaiting=reimb.filter(r=>r.status==="submitted");
+  const rows=useMemo(()=>{
+    const all=[...fndBuildRows(use,{settings,jobNo,eeOf:(n)=>crewMap[n]?.ee_number||"",clsOf:(n)=>crewMap[n]?.classification||""}),...fndReimbRows(reimbUse,{settings,projMap})];
+    const eeN=(r)=>{const x=parseFloat(r.ee);return isNaN(x)?1e9:x;};
+    return all.sort((a,b)=>eeN(a)-eeN(b)||a.employee.localeCompare(b.employee)||a.date.localeCompare(b.date)||String(a.job).localeCompare(String(b.job))||(a.reimbId?1:0)-(b.reimbId?1:0));
+  },[use.length,settings,crew,mfg,projects,cards,incExported,reimb]);
   const byDiv={};pending.forEach(c=>{const d=divOf(c);(byDiv[d]=byDiv[d]||[]).push(c);});
   const missEe=[...new Set(rows.filter(r=>!r.ee).map(r=>r.appName||r.employee))];
   const missCost=rows.filter(r=>!r.cost).length;
@@ -2245,10 +2430,12 @@ function FoundationExport({user,projects}){
   const missRate=FND_PAY_TYPES.filter(([k])=>k==="per_diem").filter(([k])=>rows.some(r=>r.pay===settings.pay[k]&&r.amount==null)).map(([,l])=>l);
   const empTot={};rows.forEach(r=>{const e=empTot[r.employee]=empTot[r.employee]||{hrs:0,byPay:{}};e.hrs+=r.hours||0;e.byPay[r.pay]=(e.byPay[r.pay]||0)+(r.hours||0);});
   async function markExported(){
-    if(!use.length)return;if(!window.confirm(`Mark ${use.length} time cards as sent to Foundation? They'll be skipped on future exports unless you tick "include already-sent".`))return;
+    const rIds=reimbUse.filter(r=>r.status==="approved").map(r=>r.id);
+    if(!use.length&&!rIds.length)return;if(!window.confirm(`Mark ${use.length} time cards${rIds.length?` and ${rIds.length} reimbursement${rIds.length===1?"":"s"}`:""} as sent to Foundation? They'll be skipped on future exports unless you tick "include already-sent".`))return;
     setSaving(true);const at=new Date().toISOString();const ids=use.map(c=>c.id);
     try{for(let i=0;i<ids.length;i+=100){await sb(`/time_cards?id=in.(${ids.slice(i,i+100).join(",")})`,{method:"PATCH",body:{foundation_exported_at:at,foundation_exported_by:user.name}});}
-      setMsg(`✓ ${ids.length} time cards marked as sent to Foundation.`);await load();}
+      for(let i=0;i<rIds.length;i+=100){await sb(`/reimbursements?id=in.(${rIds.slice(i,i+100).join(",")})`,{method:"PATCH",body:{status:"paid",foundation_exported_at:at,foundation_exported_by:user.name}});}
+      setMsg(`✓ ${ids.length} time cards${rIds.length?` and ${rIds.length} reimbursements`:""} marked as sent to Foundation.`);await load();}
     catch(e){setErr(/foundation_exported/.test(String(e.message))?"Run foundation_export_migration.sql in Supabase first.":e.message);}
     setSaving(false);
   }
@@ -2289,6 +2476,7 @@ function FoundationExport({user,projects}){
           </div>
           :approved.length>0&&warn(`✅ All ${approved.length} time cards for this pay period are approved.`,T.green)}
         {!approved.length&&!pending.length&&warn("No time cards in this date range.",T.muted)}
+        {reimbWaiting.length>0&&warn(<>🧾 {reimbWaiting.length} reimbursement request{reimbWaiting.length===1?"":"s"} in this period still waiting on a PM ({reimbWaiting.map(r=>`${r.worker_name} ${rMoney(r.amount)}`).join(", ")}). They're left out until approved.</>,T.blue)}
         {already.length>0&&<label style={{display:"flex",gap:8,alignItems:"center",fontSize:12.5,color:T.sub,marginBottom:10,cursor:"pointer"}}><input type="checkbox" checked={incExported} onChange={e=>setIncExported(e.target.checked)}/>Include {already.length} card{already.length===1?"":"s"} already sent to Foundation ({fmtDate(String(already[0].foundation_exported_at).slice(0,10))})</label>}
         {rows.length>0&&<>
           {missEe.length>0&&warn(<>⚠️ No EE number for {missEe.length} employee{missEe.length===1?"":"s"}: {missEe.join(", ")}. Add them on the <b>EE Numbers</b> tab.</>)}
@@ -3381,6 +3569,18 @@ const RL_REPORTS=[
        open:rlDays(r.date_submitted||r.created_at),late:r.due_date&&r.due_date<today()?rlDays(r.due_date):null,court:r.ball_in_court||""}))
        .sort((a,b)=>(b.late||0)-(a.late||0)||(b.open||0)-(a.open||0));
      return{columns:[{k:"job",l:"Job"},{k:"division",l:"Division"},{k:"no",l:"RFI #"},{k:"q",l:"Question"},{k:"status",l:"Status"},{k:"submitted",l:"Submitted",t:"date"},{k:"due",l:"Due",t:"date"},{k:"open",l:"Days open",t:"days",nosum:true},{k:"late",l:"Days late",t:"days",warn:true,nosum:true},{k:"court",l:"Ball in court"}],rows};
+   }},
+  {id:"reimbursements",group:"Money",icon:"🧾",label:"Employee reimbursements",
+   desc:"Every reimbursement request — who, what, which job, amount, status and receipt link.",
+   filters:["dates","division","job"],
+   async run(f,ctx){
+     const iso=(d)=>d?String(d).slice(0,10):"";
+     const q=`select=*&order=expense_date.desc${rlDateQ("expense_date",f)}`;
+     const list=await rlAll(`/reimbursements?${q}`).catch(()=>[]);
+     const pm=Object.fromEntries((ctx.projects||[]).map(p=>[p.id,p]));
+     const rows=list.filter(r=>(!f.division||r.division===f.division||(pm[r.project_id]||{}).division===f.division)&&(!f.job||r.project_id===f.job))
+       .map(r=>({date:iso(r.expense_date),who:r.worker_name,cat:r.category,what:r.description,job:r.project_id?rlJobName(pm[r.project_id]||{name:""}):"",amount:rlNum(r.amount),status:(REIMB_STATUS[r.status]||{}).l||r.status,by:r.decided_by||"",receipt:r.receipt_url||""}));
+     return{columns:[{k:"date",l:"Date",t:"date"},{k:"who",l:"Employee"},{k:"cat",l:"Kind"},{k:"what",l:"For"},{k:"job",l:"Job"},{k:"amount",l:"Amount",t:"money"},{k:"status",l:"Status"},{k:"by",l:"Approved by"},{k:"receipt",l:"Receipt"}],rows};
    }},
   {id:"job_profit",group:"Money",icon:"🏁",label:"Job profit & loss",
    desc:"Completed jobs with their final revenue, cost, profit and margin (cost at billing rates for now). Projected profit for open jobs is on each job's Job Cost tab.",
@@ -11461,7 +11661,8 @@ function NotificationsPanel({onCountChange,user}){
     </div>);
   }
 
-function printEmployeeTimecards(cards,from,to,selectedJobs,projects,preOpenedWin=null,mfgJobs=[],allowances=[]){
+function printEmployeeTimecards(cards,from,to,selectedJobs,projects,preOpenedWin=null,mfgJobs=[],allowances=[],extra={}){
+  const esc=(s)=>String(s??"").replace(/[&<>"]/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[ch]));
   const filtered=cards.filter(c=>{
     if(!c.date||c.date<from||c.date>to)return false;
     // Shop cards carry mfg_job_id, so filtering on project_id alone dropped
@@ -11571,6 +11772,11 @@ ${employees.length===0
     ${(emp.allow||[]).filter(a=>a.cell).map(a=>`<div class="sum-box" style="background:#dbeafe;border:1px solid #93c5fd"><div class="sum-label">Cell Allowance</div><div class="sum-val">✓</div><div style="font-size:7.5pt;color:#1e40af">${a.label}</div></div>`).join("")}
     <div class="sum-box total"><div class="sum-label">TOTAL HOURS</div><div class="sum-val">${fmtN(emp.total)}</div></div>
   </div>
+  ${(()=>{const ns=(extra.notes||[]).filter(n=>n.worker_name===emp.name);const rs=(extra.reimb||[]).filter(r=>r.worker_name===emp.name);if(!ns.length&&!rs.length)return "";
+    return `<div style="margin-top:10px;font-size:8.5pt;border:1px solid #e5e7eb;border-radius:6px;padding:8px 10px">
+      ${ns.length?`<div style="font-weight:700;margin-bottom:3px">Employee notes</div>${ns.map(n=>`<div>• ${esc(n.date.slice(5))}: ${esc(n.note)}</div>`).join("")}`:""}
+      ${rs.length?`<div style="font-weight:700;margin:${ns.length?6:0}px 0 3px">Reimbursements</div>${rs.map(r=>`<div>• ${esc(r.expense_date.slice(5))}: $${(parseFloat(r.amount)||0).toFixed(2)} — ${esc(r.category)} · ${esc(r.description)}</div>`).join("")}<div style="font-weight:700;margin-top:3px">Total: $${rs.reduce((s,r)=>s+(parseFloat(r.amount)||0),0).toFixed(2)}</div>`:""}
+    </div>`;})()}
   <div class="sigs">
     <div class="sig-box"><div style="height:50px"></div><div class="sig-label">Employee Signature</div></div>
     <div class="sig-box"><div style="height:50px"></div><div class="sig-label">Supervisor Signature</div></div>
@@ -11943,6 +12149,11 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
   /* Monthly allowances (truck, cell phone): one yes/no per worker per month,
      ticked by the PM on the worker's card, printed in the time card header. */
   const [allow,setAllow]=useState([]);           // rows of time_card_allowances in the months on screen
+  const [tcNotes,setTcNotes]=useState([]);       // employee day notes in the date range
+  const [tcReimb,setTcReimb]=useState([]);       // approved / paid reimbursements in the date range
+  const [reimbTick,setReimbTick]=useState(0);
+  useEffect(()=>{if(!fromDate||!toDate)return;loadNotes(null,fromDate,toDate).then(r=>setTcNotes(r||[]));
+    loadReimb(`status=in.(approved,paid)&expense_date=gte.${fromDate}&expense_date=lte.${toDate}`).then(r=>setTcReimb(r||[]));},[fromDate,toDate,reimbTick]);
   const [allowBusy,setAllowBusy]=useState("");
   const monthsInRange=useMemo(()=>{const out=[];if(!fromDate||!toDate)return out;let d=new Date(fromDate.slice(0,7)+"-01T12:00:00");const end=new Date(toDate.slice(0,7)+"-01T12:00:00");while(d<=end&&out.length<12){out.push(d.toISOString().slice(0,7));d.setMonth(d.getMonth()+1);}return out;},[fromDate,toDate]);
   const monthLabel=(ym)=>new Date(ym+"-01T12:00:00").toLocaleDateString("en-US",{month:"long",year:"numeric"});
@@ -12165,7 +12376,7 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
       if(typeof onlyWorker==="string")toPrint=toPrint.filter(c=>(c.worker_name||'?')===onlyWorker);
       else if(printPick&&pickedNames.length)toPrint=toPrint.filter(c=>pickedNames.includes(c.worker_name||'?'));
       if(approvedOnlyPrint)toPrint=toPrint.filter(c=>c.status==='approved');
-      printEmployeeTimecards(toPrint,fromDate,toDate,selectedJobs.length>0?selectedJobs:null,projects,win,mfgJobs,allow);
+      printEmployeeTimecards(toPrint,fromDate,toDate,selectedJobs.length>0?selectedJobs:null,projects,win,mfgJobs,allow,{notes:tcNotes,reimb:tcReimb});
     }catch(e){
       win.close();
       alert("Error generating report: "+e.message);
@@ -12421,6 +12632,8 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
               <div style={{display:'flex',gap:12,fontSize:11,color:T.muted,flexWrap:'wrap'}}>
                 <span>Reg: <strong style={{color:T.sub}}>{fmt(w.reg)}h</strong></span>
                 {w.rig>0&&<span style={{marginLeft:10}}>🚚 Rig pay: <strong style={{color:T.orange}}>{w.rig} day{w.rig===1?'':'s'}</strong></span>}
+                {tcNotes.some(n=>n.worker_name===w.name)&&<span style={{marginLeft:10,color:T.blue}}>💬 {tcNotes.filter(n=>n.worker_name===w.name).length} note{tcNotes.filter(n=>n.worker_name===w.name).length===1?'':'s'}</span>}
+                {tcReimb.some(r=>r.worker_name===w.name)&&<span style={{marginLeft:10}}>🧾 Reimb: <strong style={{color:T.teal}}>{rMoney(tcReimb.filter(r=>r.worker_name===w.name).reduce((s,r)=>s+(parseFloat(r.amount)||0),0))}</strong></span>}
                 {w.pd>0&&<span style={{marginLeft:10}}>🏨 Per diem: <strong style={{color:T.teal}}>{w.pd} day{w.pd===1?'':'s'}{w.pdAmt>0?` · $${w.pdAmt.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2})}`:''}</strong></span>}
                 {w.pto>0&&<span>🏖 PTO: <strong style={{color:T.teal}}>{fmt(w.pto)}h</strong></span>}
                 {w.sick>0&&<span>🤒 Sick: <strong style={{color:T.teal}}>{fmt(w.sick)}h</strong></span>}
@@ -12437,6 +12650,11 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
                 </>);})()}
             </div>
             {open&&<div style={{marginTop:10,paddingTop:10,borderTop:`1px solid ${T.border}`}}>
+              {(()=>{const ns=tcNotes.filter(n=>n.worker_name===w.name);const rs=tcReimb.filter(r=>r.worker_name===w.name);if(!ns.length&&!rs.length)return null;return(
+                <div style={{background:T.bg,border:`1px solid ${T.border}`,borderRadius:10,padding:'8px 12px',marginBottom:8,fontSize:12.5}}>
+                  {ns.map(n=><div key={n.id} style={{padding:'3px 0',color:T.sub}}>💬 <b style={{color:T.text}}>{new Date(n.date+"T12:00:00").toLocaleDateString("en-US",{weekday:"short",month:"numeric",day:"numeric"})}</b> — {n.note}</div>)}
+                  {rs.map(r=><div key={r.id} style={{padding:'3px 0',color:T.sub}}>🧾 <b style={{color:T.teal}}>{rMoney(r.amount)}</b> {r.category} · {r.description} · {fmtDate(r.expense_date)} <span style={{color:(REIMB_STATUS[r.status]||{}).c}}>({(REIMB_STATUS[r.status]||{}).l})</span>{r.receipt_url&&<> · <a href={r.receipt_url} target="_blank" rel="noreferrer" style={{color:T.blue}}>receipt</a></>}</div>)}
+                </div>);})()}
               {(canEdit||w.name===user.name)&&(()=>{const b=bal.by[w.name];const ed=balEdit&&balEdit.worker===w.name;return(
                 <div style={{display:'flex',alignItems:'center',gap:16,background:T.bg,border:`1px solid ${T.border}`,borderRadius:10,padding:'8px 12px',marginBottom:8,fontSize:12.5,flexWrap:'wrap'}}>
                   <span style={{fontSize:10,letterSpacing:'1px',textTransform:'uppercase',color:T.muted,fontWeight:800}}>{balYear} time off</span>
@@ -12562,6 +12780,7 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
         })}
 
         {/* Add a card by hand (missed day, no report filed) */}
+        <ReimbursementsBox user={user} isOurs={(x)=>isOurs({...x})} from={fromDate} to={toDate} canEdit={canEdit} onChange={()=>setReimbTick(t=>t+1)}/>
         {canEdit&&timeOffRequests.length>0&&<div style={{...cardS,margin:'14px 0 8px',borderLeft:`3px solid ${T.yellow}`}}>
           <div style={{fontSize:12,fontWeight:800,color:T.yellow,marginBottom:8}}>🌴 Time off requests ({timeOffRequests.length})</div>
           {timeOffRequests.map(r=>(<div key={r.key} style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:10,padding:'8px 0',borderTop:`1px solid ${T.border}`,flexWrap:'wrap'}}>
@@ -23984,22 +24203,24 @@ function BillingTab({project,user,onErr}){
 const PROFIT_COST_BASIS="billing rates";
 async function loadJobProfit(project){
   const id=project.id;
-  const [reps,tix,ap,cos,inv,pa]=await Promise.all([
+  const [reps,tix,ap,cos,inv,pa,rb]=await Promise.all([
     sb(`/daily_reports_light?project_id=eq.${id}&select=*`).catch(()=>API.reports.forProject(id).catch(()=>[])),
     API.tmTickets.forProject(id).catch(()=>[]),
     sb(`/ap_invoices?project_id=eq.${id}&select=*`).catch(()=>[]),
     API.changeOrders.forProject(id).catch(()=>[]),
     API.invoices.forProject(id).catch(()=>[]),
     API.payApps.forProject(id).catch(()=>[]),
+    sb(`/reimbursements?project_id=eq.${id}&status=in.(approved,paid)&select=amount`,{silent:true}).catch(()=>[]),
   ]);
   const div=rateDivOf(project);
   const R=(reps||[]).filter(r=>r.status!=="archived");const Tk=(tix||[]).filter(t=>t.status!=="void");
-  const c={labor:0,perdiem:0,equip:0,rental:0,mats:0,subs:0,tm:0,ap:0,hrs:0};
+  const c={labor:0,perdiem:0,equip:0,rental:0,mats:0,subs:0,tm:0,ap:0,reimb:0,hrs:0};
+  (rb||[]).forEach(r=>{c.reimb+=parseFloat(r.amount)||0;});
   R.forEach(r=>{const t=reportTotals(r,div);c.hrs+=t.labor_hrs;c.labor+=t.labor-t.perdiem;c.perdiem+=t.perdiem;c.equip+=t.equip;c.rental+=t.rental;c.mats+=t.mats;c.subs+=(r.subcontractors||[]).reduce((s,x)=>s+subLineTotal(x),0);});
   Tk.forEach(t=>{c.tm+=parseFloat(t.grand_total)||0;});
   const apOk=(ap||[]).filter(a=>AP_BILLABLE_STATUSES.includes(a.status));
   apOk.filter(a=>!a.billed_source_id).forEach(a=>{c.ap+=parseFloat(a.amount)||0;});   // on a report/ticket already = counted there
-  const cost=c.labor+c.perdiem+c.equip+c.rental+c.mats+c.subs+c.tm+c.ap;
+  const cost=c.labor+c.perdiem+c.equip+c.rental+c.mats+c.subs+c.tm+c.ap+c.reimb;
   const isContract=project.job_type==="Contract";
   const approvedCO=(cos||[]).filter(x=>x.status==="Approved").reduce((s,x)=>s+(parseFloat(x.amount)||0),0);
   const contract=(parseFloat(project.contract_value)||0)+approvedCO;
@@ -24022,7 +24243,7 @@ async function loadJobProfit(project){
 const pMoney=(n)=>(n<0?"-":"")+"$"+Math.abs(Number(n||0)).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
 function ProfitSummary({pf,final,title}){
   const good=pf.profit>=0;const col=good?T.green:T.red;
-  const lines=[["Labor",pf.c.labor],["Per diem",pf.c.perdiem],["Equipment",pf.c.equip],["Rentals",pf.c.rental],["Materials (on reports)",pf.c.mats],["Subcontractors",pf.c.subs],["T&M tickets",pf.c.tm],["Vendor invoices (not on a report)",pf.c.ap]].filter(([,v])=>v);
+  const lines=[["Labor",pf.c.labor],["Per diem",pf.c.perdiem],["Equipment",pf.c.equip],["Rentals",pf.c.rental],["Materials (on reports)",pf.c.mats],["Subcontractors",pf.c.subs],["T&M tickets",pf.c.tm],["Vendor invoices (not on a report)",pf.c.ap],["Employee reimbursements",pf.c.reimb]].filter(([,v])=>v);
   return(<div style={{...cardS,borderLeft:`3px solid ${col}`,marginBottom:12}}>
     <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10,gap:8}}>
       <div style={{fontSize:11,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",fontWeight:800}}>{title||(final?"🏁 Final profit & loss":"📈 Projected profit")}</div>
