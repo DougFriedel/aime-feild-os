@@ -2151,7 +2151,7 @@ const FND_HEADERS=["Employee","EE Number","Date Worked","Job Number","Cost Code"
 // Defaults = AIME's Foundation earn codes (payroll list 12/23/2026). Cost code 1 for everything.
 const FND_PAY_TYPES=[["reg","Regular hours","REG"],["ot","Overtime hours","OT"],["trv","Travel hours","TRAVE"],["pto","PTO","PERSO"],["sick","Sick","SICK"],["vacation","Vacation","VAC"],["holiday","Holiday","HOL"],["per_diem","Per diem (1 per day)","PER"],["rig","Rig (1 per day)","RIG P"]];
 // App name → Foundation EE number + Foundation's "Last, First" name (Employee Condensed List 12/23/2026).
-const FND_EMPLOYEES={"Amanda Harvey":{"ee":"333","name":"Harvey, Amanda M"},"Allen Fairbrother":{"ee":"118","name":"Fairbrother, Allen C"},"Alan Robinson":{"ee":"276","name":"Robinson, Alan"},"Doug Friedel":{"ee":"125","name":"Friedel, Douglas M"},"Jaden Pugh":{"ee":"346","name":"Pugh, Jaden J"},"Brandon Milano":{"ee":"307","name":"Milano, Brandon J"},"Charles Acree":{"ee":"345","name":"Acree, Charles R"},"Chris Utz":{"ee":"254","name":"Utz, Christopher E"},"Christopher Dean":{"ee":"232","name":"Dean, Christopher"},"Connor Kestner":{"ee":"237","name":"Kestner, Connor L"},"Morgan Schramek":{"ee":"348","name":"Schramek, Morgan E"},"Eric Bowens":{"ee":"128","name":"Bowens, Eric S"},"Jackson Fama":{"ee":"339","name":"Fama, Jackson J"},"Jeff White":{"ee":"301","name":"White, Jeffery"},"Jessica Vance":{"ee":"255","name":"Vance, Jessica"},"John Baier":{"ee":"170","name":"Baier Jr, John D"},"Jordan Gorwell":{"ee":"272","name":"Gorwell, Jordan"},"Josh Gladhill":{"ee":"273","name":"Gladhill, Joshua A"},"Kevin Gabrish":{"ee":"260","name":"Gabrish, Kevin"},"Kurt Batterton":{"ee":"242","name":"Batterton, Kurt W"},"Leo Velez":{"ee":"331","name":"Velez, Leonardo A"},"Mark Hamilton":{"ee":"162","name":"Hamilton, Mark"},"Alejandro Figueroa":{"ee":"334","name":"Figueroa, Alejandro M"},"Matthew Custis":{"ee":"351","name":"Custis, Matthew R"},"Matthew Linton":{"ee":"327","name":"Linton, Matthew"},"Mike Gamble":{"ee":"247","name":"Gamble, Michael L"},"Mike Gamble III":{"ee":"252","name":"Gamble, III Michael L"},"Mike Seiler":{"ee":"344","name":"Seiler, Michael"},"Pat Gorman":{"ee":"303","name":"Gorman, Patrick"},"Paul Howard":{"ee":"249","name":"Howard, Paul"},"Rich Raborg":{"ee":"154","name":"Raborg, Richard L"},"Robert Neslein":{"ee":"263","name":"Neslein Jr, Robert J"},"Roland Long":{"ee":"274","name":"Long, Roland M"},"Steve Kestner":{"ee":"250","name":"Kestner, Steven T"},"Tom Hatfield":{"ee":"326","name":"Hatfield, Thomas"},"Troy Strother":{"ee":"121","name":"Strother, Troy"},"Tyrone Davis":{"ee":"204","name":"Davis, Tyrone"},"Walter Chicas-Luna":{"ee":"312","name":"Chicas-Luna, Walter M"},"Wyatt Gill":{"ee":"130","name":"Gill, Wyatt A"},"Peggy Carver":{"ee":"149","name":"Carver, Peggy A"},"Jacob Geiman":{"ee":"271","name":"Geiman, Jacob A"},"William Polacek":{"ee":"146","name":"Polacek, William"},"Martin Polacek":{"ee":"156","name":"Polacek, Martin F"},"Aidan Sullivan":{"ee":"328","name":"Sullivan, Aidan"},"Shawn Koontz":{"ee":"350","name":"Koontz, Shawn"},"Taylor Calp":{"ee":"352","name":"Calp, Taylor R"},"Richard Messer Jr":{"ee":"354","name":"Messer, Jr Richard L"},"Alexandra Solomon":{"ee":"355","name":"Solomon, Alexandra"},"Samuel Phelps":{"ee":"356","name":"Phelps, Samuel"},"Troy Dunn":{"ee":"357","name":"Dunn, Troy"},"Jamie Carter":{"ee":"358","name":"Carter, Jamie"},"Gaevin Dunnavant":{"ee":"359","name":"Dunnavant, Gaevin"},"Timothy Cochran":{"ee":"360","name":"Cochran, Timothy S"}};
+const FND_EMPLOYEES={"Clay Lau":{"ee":"1","name":"Lau, Gordon C"},"Jamie Cartar":{"ee":"358","name":"Carter, Jamie"},"Ricky Messser":{"ee":"354","name":"Messer, Jr Richard L"},"Ricky Messer":{"ee":"354","name":"Messer, Jr Richard L"},"Amanda Harvey":{"ee":"333","name":"Harvey, Amanda M"},"Allen Fairbrother":{"ee":"118","name":"Fairbrother, Allen C"},"Alan Robinson":{"ee":"276","name":"Robinson, Alan"},"Doug Friedel":{"ee":"125","name":"Friedel, Douglas M"},"Jaden Pugh":{"ee":"346","name":"Pugh, Jaden J"},"Brandon Milano":{"ee":"307","name":"Milano, Brandon J"},"Charles Acree":{"ee":"345","name":"Acree, Charles R"},"Chris Utz":{"ee":"254","name":"Utz, Christopher E"},"Christopher Dean":{"ee":"232","name":"Dean, Christopher"},"Connor Kestner":{"ee":"237","name":"Kestner, Connor L"},"Morgan Schramek":{"ee":"348","name":"Schramek, Morgan E"},"Eric Bowens":{"ee":"128","name":"Bowens, Eric S"},"Jackson Fama":{"ee":"339","name":"Fama, Jackson J"},"Jeff White":{"ee":"301","name":"White, Jeffery"},"Jessica Vance":{"ee":"255","name":"Vance, Jessica"},"John Baier":{"ee":"170","name":"Baier Jr, John D"},"Jordan Gorwell":{"ee":"272","name":"Gorwell, Jordan"},"Josh Gladhill":{"ee":"273","name":"Gladhill, Joshua A"},"Kevin Gabrish":{"ee":"260","name":"Gabrish, Kevin"},"Kurt Batterton":{"ee":"242","name":"Batterton, Kurt W"},"Leo Velez":{"ee":"331","name":"Velez, Leonardo A"},"Mark Hamilton":{"ee":"162","name":"Hamilton, Mark"},"Alejandro Figueroa":{"ee":"334","name":"Figueroa, Alejandro M"},"Matthew Custis":{"ee":"351","name":"Custis, Matthew R"},"Matthew Linton":{"ee":"327","name":"Linton, Matthew"},"Mike Gamble":{"ee":"247","name":"Gamble, Michael L"},"Mike Gamble III":{"ee":"252","name":"Gamble, III Michael L"},"Mike Seiler":{"ee":"344","name":"Seiler, Michael"},"Pat Gorman":{"ee":"303","name":"Gorman, Patrick"},"Paul Howard":{"ee":"249","name":"Howard, Paul"},"Rich Raborg":{"ee":"154","name":"Raborg, Richard L"},"Robert Neslein":{"ee":"263","name":"Neslein Jr, Robert J"},"Roland Long":{"ee":"274","name":"Long, Roland M"},"Steve Kestner":{"ee":"250","name":"Kestner, Steven T"},"Tom Hatfield":{"ee":"326","name":"Hatfield, Thomas"},"Troy Strother":{"ee":"121","name":"Strother, Troy"},"Tyrone Davis":{"ee":"204","name":"Davis, Tyrone"},"Walter Chicas-Luna":{"ee":"312","name":"Chicas-Luna, Walter M"},"Wyatt Gill":{"ee":"130","name":"Gill, Wyatt A"},"Peggy Carver":{"ee":"149","name":"Carver, Peggy A"},"Jacob Geiman":{"ee":"271","name":"Geiman, Jacob A"},"William Polacek":{"ee":"146","name":"Polacek, William"},"Martin Polacek":{"ee":"156","name":"Polacek, Martin F"},"Aidan Sullivan":{"ee":"328","name":"Sullivan, Aidan"},"Shawn Koontz":{"ee":"350","name":"Koontz, Shawn"},"Taylor Calp":{"ee":"352","name":"Calp, Taylor R"},"Richard Messer Jr":{"ee":"354","name":"Messer, Jr Richard L"},"Alexandra Solomon":{"ee":"355","name":"Solomon, Alexandra"},"Samuel Phelps":{"ee":"356","name":"Phelps, Samuel"},"Troy Dunn":{"ee":"357","name":"Dunn, Troy"},"Jamie Carter":{"ee":"358","name":"Carter, Jamie"},"Gaevin Dunnavant":{"ee":"359","name":"Dunnavant, Gaevin"},"Timothy Cochran":{"ee":"360","name":"Cochran, Timothy S"}};
 const FND_DEFAULTS={pay:Object.fromEntries(FND_PAY_TYPES.map(([k,,d])=>[k,d])),rates:{per_diem:"",rig:""},costDefault:"1",costByClass:{},costByJob:{},timeOffJob:"",employees:FND_EMPLOYEES};
 const fndMerge=(d)=>({...FND_DEFAULTS,...(d||{}),pay:{...FND_DEFAULTS.pay,...((d||{}).pay||{})},rates:{...FND_DEFAULTS.rates,...((d||{}).rates||{})},costByClass:{...((d||{}).costByClass||{})},costByJob:{...((d||{}).costByJob||{})},employees:{...FND_EMPLOYEES,...((d||{}).employees||{})}});
 // Match names loosely: case, periods, Jr/III and common nicknames (Mike = Michael…).
@@ -2172,7 +2172,7 @@ function fndBuildRows(cards,{settings,jobNo,eeOf,clsOf}){
   const key=(c,job,pc)=>`${c.worker_name}|${c.date}|${job}|${pc}`;
   const add=(c,type,hours,amount)=>{
     const paidOff=["pto","sick","vacation","holiday"].includes(type);
-    const job=paidOff?(S.timeOffJob||""):jobNo(c);const pc=S.pay[type]||type.toUpperCase();
+    const job=paidOff?(((fndEmpOf(S,c.worker_name)||{}).timeOffJob)||S.timeOffJob||""):jobNo(c);const pc=S.pay[type]||type.toUpperCase();
     const k=key(c,job,pc);const cls=c.classification||clsOf(c.worker_name)||"";
     const fe=fndEmpOf(S,c.worker_name);
     const r=rows.get(k)||{employee:(fe&&fe.name)||c.worker_name,appName:c.worker_name,ee:(fe&&fe.ee)||eeOf(c.worker_name)||"",date:c.date,job,cost:costFor(job,cls),hours:0,pay:pc,amount:null,cards:0};
@@ -2185,22 +2185,27 @@ function fndBuildRows(cards,{settings,jobNo,eeOf,clsOf}){
     if(n(c.reg_hours))add(c,"reg",n(c.reg_hours));
     if(n(c.ot_hours))add(c,"ot",n(c.ot_hours));
     if(n(c.travel_hours))add(c,"trv",n(c.travel_hours));
-    for(const [flag,type] of [["per_diem_day","per_diem"],["rig_day","rig"]]){
-      if(!c[flag])continue;const dk=`${c.worker_name}|${c.date}|${type}`;if(daily.has(dk))continue;daily.add(dk);   // one per person per day
-      const rate=parseFloat(S.rates[type]);add(c,type,0,isNaN(rate)?null:rate);
-    }
+    // Rig pay goes in as HOURS — the regular + OT hours worked with the rig on that job.
+    if(c.rig_day){const rh=n(c.reg_hours)+n(c.ot_hours);const rate=parseFloat(S.rates.rig);add(c,"rig",rh,isNaN(rate)?null:rate*rh);}
+    // Per diem: one row per person per day.
+    if(c.per_diem_day){const dk=`${c.worker_name}|${c.date}|per_diem`;if(!daily.has(dk)){daily.add(dk);const rate=parseFloat(S.rates.per_diem);add(c,"per_diem",0,isNaN(rate)?null:rate);}}
   }
-  return[...rows.values()].map(r=>({...r,hours:Math.round(r.hours*100)/100}));
+  const order=[S.pay.reg,S.pay.ot,S.pay.trv,S.pay.holiday,S.pay.pto,S.pay.sick,S.pay.vacation,S.pay.rig,S.pay.per_diem];
+  const po=(pc)=>{const i=order.indexOf(pc);return i<0?99:i;};
+  const eeN=(r)=>{const x=parseFloat(r.ee);return isNaN(x)?1e9:x;};
+  return[...rows.values()].map(r=>({...r,hours:Math.round(r.hours*100)/100}))
+    .sort((a,b)=>eeN(a)-eeN(b)||a.employee.localeCompare(b.employee)||a.date.localeCompare(b.date)||String(a.job).localeCompare(String(b.job))||po(a.pay)-po(b.pay));
 }
 function fndDownload(rows,from,to,kind){
   // Excel date serial (whole day, no time) so Foundation reads a plain date.
   const serial=(iso)=>(Date.UTC(+iso.slice(0,4),+iso.slice(5,7)-1,+iso.slice(8,10))-Date.UTC(1899,11,30))/86400000;
-  const aoa=[FND_HEADERS,...rows.map(r=>[r.employee,r.ee||"",kind==="csv"?r.date.slice(5,7)+"/"+r.date.slice(8,10)+"/"+r.date.slice(0,4):serial(r.date),r.job||"",r.cost||"",r.hours||"",r.pay,r.amount==null?"":Math.round(r.amount*100)/100])];
+  const num=(v)=>v!==""&&v!=null&&/^\d+(\.\d+)?$/.test(String(v).trim())?Number(v):(v||"");   // EE # and cost code as numbers, like the hand-typed file
+  const aoa=[FND_HEADERS,...rows.map(r=>[r.employee,num(r.ee),kind==="csv"?r.date.slice(5,7)+"-"+r.date.slice(8,10)+"-"+r.date.slice(2,4):serial(r.date),r.job||"",num(r.cost),r.hours||"",r.pay,r.amount==null?"":Math.round(r.amount*100)/100])];
   const ws=XLSX.utils.aoa_to_sheet(aoa);
-  if(kind!=="csv"){for(let i=2;i<=aoa.length;i++){const c=ws["C"+i];if(c){c.t="n";c.z="mm/dd/yyyy";}}ws["!cols"]=[{wch:24},{wch:11},{wch:12},{wch:12},{wch:12},{wch:8},{wch:10},{wch:12}];}
+  if(kind!=="csv"){for(let i=2;i<=aoa.length;i++){const c=ws["C"+i];if(c){c.t="n";c.z="mm-dd-yy";}}ws["!cols"]=[{wch:24},{wch:11},{wch:12},{wch:12},{wch:12},{wch:8},{wch:10},{wch:12}];}
   const name=`Foundation_Time_Cards_${from}_to_${to}`;
   if(kind==="csv"){const csv=XLSX.utils.sheet_to_csv(ws);const blob=new Blob([csv],{type:"text/csv"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name+".csv";document.body.appendChild(a);a.click();a.remove();return;}
-  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Template");XLSX.writeFile(wb,name+".xlsx");
+  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Template Sorted");XLSX.writeFile(wb,name+".xlsx");
 }
 
 function FoundationExport({user,projects}){
@@ -2332,7 +2337,7 @@ function FoundationExport({user,projects}){
         {usedJobs.length===0&&<div style={{fontSize:12,color:T.muted,marginBottom:8}}>No jobs in the selected pay period.</div>}
         {usedJobs.map(j=>(<div key={j} style={{display:"grid",gridTemplateColumns:"1fr 130px",gap:8,alignItems:"center",marginBottom:5}}><span style={{fontSize:12.5}}>{j}</span>
           <input disabled={!canEdit} value={settings.costByJob[j]||""} onChange={e=>setSettings(s=>({...s,costByJob:{...s.costByJob,[j]:e.target.value}}))} onBlur={()=>saveSettings(settings)} style={{...inp,padding:"6px 9px",fontSize:12.5}}/></div>))}
-        <label style={{...lbl,marginTop:10}}>Job number for PTO / sick / vacation / holiday rows (optional)</label>
+        <label style={{...lbl,marginTop:10}}>Default job number for PTO / sick / vacation / holiday rows (each person can have their own on the EE Numbers tab)</label>
         <input disabled={!canEdit} value={settings.timeOffJob||""} onChange={e=>setSettings(s=>({...s,timeOffJob:e.target.value}))} onBlur={()=>saveSettings(settings)} placeholder="Leave blank if Foundation doesn't need one" style={inp}/>
       </div>
     </div>}
@@ -2343,11 +2348,12 @@ function FoundationExport({user,projects}){
       return(<div style={{...cardS}}>
         <div style={{fontSize:13,fontWeight:800,marginBottom:4}}>Foundation EE numbers</div>
         <div style={{fontSize:11.5,color:T.muted,marginBottom:10,lineHeight:1.5}}>Filled in from the Foundation employee list. The export uses the Foundation name (Last, First) and EE number. Saves when you leave a box.{missing.length?<span style={{color:T.yellow}}> {missing.length} without an EE number.</span>:null}</div>
-        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 80px",gap:8,fontSize:10,color:T.muted,textTransform:"uppercase",letterSpacing:"0.6px",padding:"0 0 4px"}}><span>In the app</span><span>In Foundation</span><span>EE #</span></div>
-        {names.map(n=>{const fe=fndEmpOf(settings,n)||{};return(<div key={n} style={{display:"grid",gridTemplateColumns:"1fr 1fr 80px",gap:8,alignItems:"center",padding:"5px 0",borderTop:`1px solid ${T.border}`}}>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 70px 80px",gap:8,fontSize:10,color:T.muted,textTransform:"uppercase",letterSpacing:"0.6px",padding:"0 0 4px"}}><span>In the app</span><span>In Foundation</span><span>EE #</span><span>Time-off job</span></div>
+        {names.map(n=>{const fe=fndEmpOf(settings,n)||{};return(<div key={n} style={{display:"grid",gridTemplateColumns:"1fr 1fr 70px 80px",gap:8,alignItems:"center",padding:"5px 0",borderTop:`1px solid ${T.border}`}}>
           <span style={{fontSize:12.5}}>{n}</span>
           <input disabled={!canEdit} defaultValue={fe.name||""} onBlur={e=>{if((e.target.value||"")!==(fe.name||""))setEmp(n,{name:e.target.value.trim()});}} placeholder="Last, First" style={{...inp,padding:"6px 8px",fontSize:12}}/>
           <input disabled={!canEdit} defaultValue={fe.ee||""} onBlur={e=>{if((e.target.value||"")!==(fe.ee||""))setEmp(n,{ee:e.target.value.trim()});}} placeholder="EE #" style={{...inp,padding:"6px 8px",fontSize:12,background:fe.ee?inp.background:T.yellow+"18"}}/>
+          <input disabled={!canEdit} defaultValue={fe.timeOffJob||""} onBlur={e=>{if((e.target.value||"")!==(fe.timeOffJob||""))setEmp(n,{timeOffJob:e.target.value.trim()});}} placeholder={settings.timeOffJob||"job #"} title="Job number for this person's PTO / sick / vacation / holiday rows" style={{...inp,padding:"6px 8px",fontSize:12}}/>
         </div>);})}
       </div>);})()}
   </div>);
@@ -12298,6 +12304,81 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
             </div>
           </div>);})()}
 
+        {/* Add holiday / time off / manual time card — right under Print */}
+        {canEdit&&<div style={{margin:'0 0 16px'}}>
+          {!showHol&&<button onClick={()=>{setShowHol(true);setShowAdd(false);setShowTo(false);}} style={{...ghostBtn,width:'100%',fontSize:12,borderColor:T.purple,color:T.purple,marginBottom:8}}>🎉 Add Holiday Pay</button>}
+          {!showTo&&<button onClick={()=>{setShowTo(true);setShowAdd(false);setShowHol(false);}} style={{...ghostBtn,width:'100%',fontSize:12,borderColor:T.teal,color:T.teal,marginBottom:8}}>🌴 Add Time Off (PTO / Sick / Vacation)</button>}
+          {showTo&&<div style={{...cardS,borderLeft:`3px solid ${T.teal}`,marginBottom:10}}>
+            <div style={{fontSize:12,fontWeight:800,color:T.teal,marginBottom:10}}>🌴 Time Off</div>
+            <div style={{display:'flex',gap:8,marginBottom:10}}>
+              {Object.entries(TIME_OFF).map(([k,m])=><button key={k} onClick={()=>setTo(t=>({...t,type:k}))} style={{flex:1,padding:'10px',borderRadius:12,border:`2px solid ${to.type===k?T.teal:T.border}`,background:to.type===k?T.teal+'18':T.surface,color:to.type===k?T.teal:T.sub,fontFamily:'inherit',fontWeight:800,fontSize:13,cursor:'pointer'}}>{m.icon} {m.label}</button>)}
+            </div>
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr 90px',gap:8,marginBottom:6}}>
+              <div><label style={lbl}>From *</label><input type="date" value={to.from} onChange={e=>setTo(t=>({...t,from:e.target.value}))} style={inp}/></div>
+              <div><label style={lbl}>To</label><input type="date" value={to.to} min={to.from} onChange={e=>setTo(t=>({...t,to:e.target.value}))} style={inp}/></div>
+              <div><label style={lbl}>Hrs / day</label><input type="number" step="0.5" value={to.hours} onChange={e=>setTo(t=>({...t,hours:e.target.value}))} style={{...inp,textAlign:'center',fontWeight:800}}/></div>
+            </div>
+            <div style={{fontSize:11,color:T.muted,marginBottom:10}}>{toDays.length?`${toDays.map(d=>new Date(d+'T12:00:00').toLocaleDateString('en-US',{weekday:'short',month:'numeric',day:'numeric'})).slice(0,5).join(' · ')}${toDays.length>5?' …':''} — ${toDays.length} day${toDays.length===1?'':'s'}, weekends skipped · ${(toDays.length*(parseFloat(to.hours)||0)).toFixed(1)} hrs each`:'Pick a date range.'}</div>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}}>
+              <label style={lbl}>Employees ({Object.values(to.picked).filter(Boolean).length} of {holidayCrew.length})</label>
+              <div style={{display:'flex',gap:6}}>
+                <button onClick={()=>setTo(t=>({...t,picked:Object.fromEntries(holidayCrew.map(n=>[n,true]))}))} style={{...ghostBtn,padding:'3px 9px',fontSize:11}}>All</button>
+                <button onClick={()=>setTo(t=>({...t,picked:{}}))} style={{...ghostBtn,padding:'3px 9px',fontSize:11}}>None</button>
+              </div>
+            </div>
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:4,maxHeight:220,overflowY:'auto',marginBottom:10}}>
+              {holidayCrew.map(n=>(<label key={n} style={{display:'flex',alignItems:'center',gap:6,fontSize:12,color:T.text,padding:'4px 6px',borderRadius:6,background:to.picked[n]?T.teal+'18':'transparent',cursor:'pointer'}}>
+                <input type="checkbox" checked={!!to.picked[n]} onChange={e=>setTo(t=>({...t,picked:{...t.picked,[n]:e.target.checked}}))} style={{accentColor:T.teal}}/><span style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{n}</span></label>))}
+            </div>
+            <div style={{display:'flex',gap:6,marginBottom:10}}>
+              <input list="holiday-add-names" value={hol.addName} onChange={e=>setHol(h=>({...h,addName:e.target.value}))} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();const n=(hol.addName||'').trim();if(n){setHol(h=>({...h,extra:[...new Set([...(h.extra||[]),n])],addName:''}));setTo(t=>({...t,picked:{...t.picked,[n]:true}}));}}}} placeholder="Add someone not listed (any division)…" style={{...inp,flex:1,fontSize:12}}/>
+              <button onClick={()=>{const n=(hol.addName||'').trim();if(n){setHol(h=>({...h,extra:[...new Set([...(h.extra||[]),n])],addName:''}));setTo(t=>({...t,picked:{...t.picked,[n]:true}}));}}} style={{...ghostBtn,padding:'6px 12px',fontSize:12}}>+ Add</button>
+            </div>
+            <div style={{marginBottom:10}}><label style={lbl}>Note (optional)</label><input value={to.note} onChange={e=>setTo(t=>({...t,note:e.target.value}))} placeholder="e.g. approved by Kurt 12/1" style={inp}/></div>
+            <div style={{fontSize:11,color:T.muted,marginBottom:10}}>Adds one approved time card per employee per day: {to.hours||0} regular hours, no job, marked {TIME_OFF[to.type].label}. Prints on the time card as {TIME_OFF[to.type].print}.</div>
+            <div style={{display:'flex',gap:8}}>
+              <button onClick={saveTimeOff} disabled={saving} style={{...primBtn,flex:2,borderRadius:10,background:T.teal,color:'#000'}}>{saving?"Saving…":`🌴 Add ${TIME_OFF[to.type].label}`}</button>
+              <button onClick={()=>setShowTo(false)} style={{...ghostBtn,flex:1,textAlign:'center'}}>Cancel</button>
+            </div>
+          </div>}
+          {showHol&&<div style={{...cardS,borderLeft:`3px solid ${T.purple}`,marginBottom:10}}>
+            <div style={{fontSize:12,fontWeight:800,color:T.purple,marginBottom:10}}>🎉 Holiday Pay</div>
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1.4fr 70px',gap:8,marginBottom:10}}>
+              <div><label style={lbl}>Date *</label><input type="date" value={hol.date} onChange={e=>setHol(h=>({...h,date:e.target.value}))} style={inp}/></div>
+              <div><label style={lbl}>Holiday *</label><input list="holiday-names" value={hol.name} onChange={e=>setHol(h=>({...h,name:e.target.value}))} placeholder="e.g. Christmas Day" style={inp}/>
+                <datalist id="holiday-names">{["New Year's Day","Memorial Day","Independence Day","Labor Day","Thanksgiving","Day after Thanksgiving","Christmas Eve","Christmas Day"].map(n=><option key={n} value={n}/>)}</datalist></div>
+              <div><label style={lbl}>Reg hrs</label><input type="number" step="0.5" value={hol.hours} onChange={e=>setHol(h=>({...h,hours:e.target.value}))} style={{...inp,textAlign:'center',fontWeight:800}}/></div>
+            </div>
+            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}}>
+              <label style={lbl}>Employees ({Object.values(hol.picked).filter(Boolean).length} of {holidayCrew.length})</label>
+              <div style={{display:'flex',gap:6}}>
+                <button onClick={()=>setHol(h=>({...h,picked:Object.fromEntries(holidayCrew.map(n=>[n,true]))}))} style={{...ghostBtn,padding:'3px 9px',fontSize:11}}>All</button>
+                <button onClick={()=>setHol(h=>({...h,picked:{}}))} style={{...ghostBtn,padding:'3px 9px',fontSize:11}}>None</button>
+              </div>
+            </div>
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:4,maxHeight:260,overflowY:'auto',marginBottom:10}}>
+              {holidayCrew.map(n=>{const has=cards.some(c=>c.worker_name===n&&c.date===hol.date&&isHoliday(c));return(
+                <label key={n} style={{display:'flex',alignItems:'center',gap:6,fontSize:12,color:has?T.muted:T.text,padding:'4px 6px',borderRadius:6,background:hol.picked[n]?T.purple+"18":'transparent',cursor:'pointer'}}>
+                  <input type="checkbox" checked={!!hol.picked[n]} onChange={e=>setHol(h=>({...h,picked:{...h.picked,[n]:e.target.checked}}))} style={{accentColor:T.purple}}/>
+                  <span style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{n}</span>{has&&<span style={{fontSize:9,color:T.muted}}>has it</span>}
+                </label>);})}
+              {holidayCrew.length===0&&<div style={{fontSize:12,color:T.muted,gridColumn:'1 / -1'}}>No employees found for this division yet.</div>}
+            </div>
+            <div style={{display:'flex',gap:6,marginBottom:10}}>
+              <input list="holiday-add-names" value={hol.addName} onChange={e=>setHol(h=>({...h,addName:e.target.value}))} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();addHolName();}}} placeholder="Add someone not listed (any division)…" style={{...inp,flex:1,fontSize:12}}/>
+              <datalist id="holiday-add-names">{profiles.filter(p=>p.name&&!holidayCrew.includes(p.name)).map(p=><option key={p.id||p.name} value={p.name}>{p.division||""}</option>)}</datalist>
+              <button onClick={addHolName} style={{...ghostBtn,padding:'6px 12px',fontSize:12}}>+ Add</button>
+            </div>
+            <div style={{fontSize:11,color:T.muted,marginBottom:10}}>Adds one approved time card per employee: {hol.hours||0} regular hours, no job, marked "Holiday — {hol.name||"…"}". Prints on the time card as HOLIDAY.</div>
+            <div style={{display:'flex',gap:8}}>
+              <button onClick={saveHoliday} disabled={saving} style={{...primBtn,flex:2,borderRadius:10,background:T.purple}}>{saving?"Saving…":"🎉 Add Holiday Pay"}</button>
+              <button onClick={()=>setShowHol(false)} style={{...ghostBtn,flex:1,textAlign:'center'}}>Cancel</button>
+            </div>
+          </div>}
+          {!(showAdd&&!addAt)&&<button onClick={()=>{setAddAt(null);setShowAdd(true);}} style={{...ghostBtn,width:'100%',fontSize:12,borderColor:T.green,color:T.green}}>+ Add Time Card Manually</button>}
+          {showAdd&&!addAt&&renderAddForm()}
+        </div>}
+
         <div style={{background:T.greenLow,border:`1px solid ${T.green}40`,borderRadius:12,padding:'10px 14px',marginBottom:14,fontSize:12,color:T.green,lineHeight:1.5}}>
           <strong>⚡ Auto-filled from daily reports</strong> — hours added automatically when a report is submitted.
         </div>
@@ -12482,79 +12563,6 @@ function TimeCardsScreen({user,projects:projectsIn,onBack,embedded,division,appr
               <button onClick={()=>decideTimeOff(r,false)} disabled={saving} style={{...ghostBtn,padding:'6px 12px',fontSize:12,color:T.red,borderColor:T.red+'60'}}>✗ Deny</button>
             </div>
           </div>))}
-        </div>}
-        {canEdit&&<div style={{margin:'14px 0 8px'}}>
-          {!showHol&&<button onClick={()=>{setShowHol(true);setShowAdd(false);setShowTo(false);}} style={{...ghostBtn,width:'100%',fontSize:12,borderColor:T.purple,color:T.purple,marginBottom:8}}>🎉 Add Holiday Pay</button>}
-          {!showTo&&<button onClick={()=>{setShowTo(true);setShowAdd(false);setShowHol(false);}} style={{...ghostBtn,width:'100%',fontSize:12,borderColor:T.teal,color:T.teal,marginBottom:8}}>🌴 Add Time Off (PTO / Sick / Vacation)</button>}
-          {showTo&&<div style={{...cardS,borderLeft:`3px solid ${T.teal}`,marginBottom:10}}>
-            <div style={{fontSize:12,fontWeight:800,color:T.teal,marginBottom:10}}>🌴 Time Off</div>
-            <div style={{display:'flex',gap:8,marginBottom:10}}>
-              {Object.entries(TIME_OFF).map(([k,m])=><button key={k} onClick={()=>setTo(t=>({...t,type:k}))} style={{flex:1,padding:'10px',borderRadius:12,border:`2px solid ${to.type===k?T.teal:T.border}`,background:to.type===k?T.teal+'18':T.surface,color:to.type===k?T.teal:T.sub,fontFamily:'inherit',fontWeight:800,fontSize:13,cursor:'pointer'}}>{m.icon} {m.label}</button>)}
-            </div>
-            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr 90px',gap:8,marginBottom:6}}>
-              <div><label style={lbl}>From *</label><input type="date" value={to.from} onChange={e=>setTo(t=>({...t,from:e.target.value}))} style={inp}/></div>
-              <div><label style={lbl}>To</label><input type="date" value={to.to} min={to.from} onChange={e=>setTo(t=>({...t,to:e.target.value}))} style={inp}/></div>
-              <div><label style={lbl}>Hrs / day</label><input type="number" step="0.5" value={to.hours} onChange={e=>setTo(t=>({...t,hours:e.target.value}))} style={{...inp,textAlign:'center',fontWeight:800}}/></div>
-            </div>
-            <div style={{fontSize:11,color:T.muted,marginBottom:10}}>{toDays.length?`${toDays.map(d=>new Date(d+'T12:00:00').toLocaleDateString('en-US',{weekday:'short',month:'numeric',day:'numeric'})).slice(0,5).join(' · ')}${toDays.length>5?' …':''} — ${toDays.length} day${toDays.length===1?'':'s'}, weekends skipped · ${(toDays.length*(parseFloat(to.hours)||0)).toFixed(1)} hrs each`:'Pick a date range.'}</div>
-            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}}>
-              <label style={lbl}>Employees ({Object.values(to.picked).filter(Boolean).length} of {holidayCrew.length})</label>
-              <div style={{display:'flex',gap:6}}>
-                <button onClick={()=>setTo(t=>({...t,picked:Object.fromEntries(holidayCrew.map(n=>[n,true]))}))} style={{...ghostBtn,padding:'3px 9px',fontSize:11}}>All</button>
-                <button onClick={()=>setTo(t=>({...t,picked:{}}))} style={{...ghostBtn,padding:'3px 9px',fontSize:11}}>None</button>
-              </div>
-            </div>
-            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:4,maxHeight:220,overflowY:'auto',marginBottom:10}}>
-              {holidayCrew.map(n=>(<label key={n} style={{display:'flex',alignItems:'center',gap:6,fontSize:12,color:T.text,padding:'4px 6px',borderRadius:6,background:to.picked[n]?T.teal+'18':'transparent',cursor:'pointer'}}>
-                <input type="checkbox" checked={!!to.picked[n]} onChange={e=>setTo(t=>({...t,picked:{...t.picked,[n]:e.target.checked}}))} style={{accentColor:T.teal}}/><span style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{n}</span></label>))}
-            </div>
-            <div style={{display:'flex',gap:6,marginBottom:10}}>
-              <input list="holiday-add-names" value={hol.addName} onChange={e=>setHol(h=>({...h,addName:e.target.value}))} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();const n=(hol.addName||'').trim();if(n){setHol(h=>({...h,extra:[...new Set([...(h.extra||[]),n])],addName:''}));setTo(t=>({...t,picked:{...t.picked,[n]:true}}));}}}} placeholder="Add someone not listed (any division)…" style={{...inp,flex:1,fontSize:12}}/>
-              <button onClick={()=>{const n=(hol.addName||'').trim();if(n){setHol(h=>({...h,extra:[...new Set([...(h.extra||[]),n])],addName:''}));setTo(t=>({...t,picked:{...t.picked,[n]:true}}));}}} style={{...ghostBtn,padding:'6px 12px',fontSize:12}}>+ Add</button>
-            </div>
-            <div style={{marginBottom:10}}><label style={lbl}>Note (optional)</label><input value={to.note} onChange={e=>setTo(t=>({...t,note:e.target.value}))} placeholder="e.g. approved by Kurt 12/1" style={inp}/></div>
-            <div style={{fontSize:11,color:T.muted,marginBottom:10}}>Adds one approved time card per employee per day: {to.hours||0} regular hours, no job, marked {TIME_OFF[to.type].label}. Prints on the time card as {TIME_OFF[to.type].print}.</div>
-            <div style={{display:'flex',gap:8}}>
-              <button onClick={saveTimeOff} disabled={saving} style={{...primBtn,flex:2,borderRadius:10,background:T.teal,color:'#000'}}>{saving?"Saving…":`🌴 Add ${TIME_OFF[to.type].label}`}</button>
-              <button onClick={()=>setShowTo(false)} style={{...ghostBtn,flex:1,textAlign:'center'}}>Cancel</button>
-            </div>
-          </div>}
-          {showHol&&<div style={{...cardS,borderLeft:`3px solid ${T.purple}`,marginBottom:10}}>
-            <div style={{fontSize:12,fontWeight:800,color:T.purple,marginBottom:10}}>🎉 Holiday Pay</div>
-            <div style={{display:'grid',gridTemplateColumns:'1fr 1.4fr 70px',gap:8,marginBottom:10}}>
-              <div><label style={lbl}>Date *</label><input type="date" value={hol.date} onChange={e=>setHol(h=>({...h,date:e.target.value}))} style={inp}/></div>
-              <div><label style={lbl}>Holiday *</label><input list="holiday-names" value={hol.name} onChange={e=>setHol(h=>({...h,name:e.target.value}))} placeholder="e.g. Christmas Day" style={inp}/>
-                <datalist id="holiday-names">{["New Year's Day","Memorial Day","Independence Day","Labor Day","Thanksgiving","Day after Thanksgiving","Christmas Eve","Christmas Day"].map(n=><option key={n} value={n}/>)}</datalist></div>
-              <div><label style={lbl}>Reg hrs</label><input type="number" step="0.5" value={hol.hours} onChange={e=>setHol(h=>({...h,hours:e.target.value}))} style={{...inp,textAlign:'center',fontWeight:800}}/></div>
-            </div>
-            <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}}>
-              <label style={lbl}>Employees ({Object.values(hol.picked).filter(Boolean).length} of {holidayCrew.length})</label>
-              <div style={{display:'flex',gap:6}}>
-                <button onClick={()=>setHol(h=>({...h,picked:Object.fromEntries(holidayCrew.map(n=>[n,true]))}))} style={{...ghostBtn,padding:'3px 9px',fontSize:11}}>All</button>
-                <button onClick={()=>setHol(h=>({...h,picked:{}}))} style={{...ghostBtn,padding:'3px 9px',fontSize:11}}>None</button>
-              </div>
-            </div>
-            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:4,maxHeight:260,overflowY:'auto',marginBottom:10}}>
-              {holidayCrew.map(n=>{const has=cards.some(c=>c.worker_name===n&&c.date===hol.date&&isHoliday(c));return(
-                <label key={n} style={{display:'flex',alignItems:'center',gap:6,fontSize:12,color:has?T.muted:T.text,padding:'4px 6px',borderRadius:6,background:hol.picked[n]?T.purple+"18":'transparent',cursor:'pointer'}}>
-                  <input type="checkbox" checked={!!hol.picked[n]} onChange={e=>setHol(h=>({...h,picked:{...h.picked,[n]:e.target.checked}}))} style={{accentColor:T.purple}}/>
-                  <span style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{n}</span>{has&&<span style={{fontSize:9,color:T.muted}}>has it</span>}
-                </label>);})}
-              {holidayCrew.length===0&&<div style={{fontSize:12,color:T.muted,gridColumn:'1 / -1'}}>No employees found for this division yet.</div>}
-            </div>
-            <div style={{display:'flex',gap:6,marginBottom:10}}>
-              <input list="holiday-add-names" value={hol.addName} onChange={e=>setHol(h=>({...h,addName:e.target.value}))} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();addHolName();}}} placeholder="Add someone not listed (any division)…" style={{...inp,flex:1,fontSize:12}}/>
-              <datalist id="holiday-add-names">{profiles.filter(p=>p.name&&!holidayCrew.includes(p.name)).map(p=><option key={p.id||p.name} value={p.name}>{p.division||""}</option>)}</datalist>
-              <button onClick={addHolName} style={{...ghostBtn,padding:'6px 12px',fontSize:12}}>+ Add</button>
-            </div>
-            <div style={{fontSize:11,color:T.muted,marginBottom:10}}>Adds one approved time card per employee: {hol.hours||0} regular hours, no job, marked "Holiday — {hol.name||"…"}". Prints on the time card as HOLIDAY.</div>
-            <div style={{display:'flex',gap:8}}>
-              <button onClick={saveHoliday} disabled={saving} style={{...primBtn,flex:2,borderRadius:10,background:T.purple}}>{saving?"Saving…":"🎉 Add Holiday Pay"}</button>
-              <button onClick={()=>setShowHol(false)} style={{...ghostBtn,flex:1,textAlign:'center'}}>Cancel</button>
-            </div>
-          </div>}
-          {!(showAdd&&!addAt)&&<button onClick={()=>{setAddAt(null);setShowAdd(true);}} style={{...ghostBtn,width:'100%',fontSize:12,borderColor:T.green,color:T.green}}>+ Add Time Card Manually</button>}
-          {showAdd&&!addAt&&renderAddForm()}
         </div>}
 
         {/* Individual entries */}
