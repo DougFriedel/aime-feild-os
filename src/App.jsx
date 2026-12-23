@@ -2148,9 +2148,22 @@ function ReceiptMigrationTool(){
    ═══════════════════════════════════════════════════════════════════ */
 const fndN=(x)=>{const v=Math.round((parseFloat(x)||0)*100)/100;return Number.isInteger(v)?String(v):v.toFixed(2);};
 const FND_HEADERS=["Employee","EE Number","Date Worked","Job Number","Cost Code","Hours","Pay Code","Amount Paid"];
-const FND_PAY_TYPES=[["reg","Regular hours","REG"],["ot","Overtime hours","OT"],["trv","Travel hours","TRV"],["pto","PTO","PTO"],["sick","Sick","SICK"],["vacation","Vacation","VAC"],["holiday","Holiday","HOL"],["per_diem","Per diem (1 per day)","PD"],["rig","Rig (1 per day)","RIG"]];
-const FND_DEFAULTS={pay:Object.fromEntries(FND_PAY_TYPES.map(([k,,d])=>[k,d])),rates:{per_diem:"",rig:""},costDefault:"",costByClass:{},costByJob:{},timeOffJob:""};
-const fndMerge=(d)=>({...FND_DEFAULTS,...(d||{}),pay:{...FND_DEFAULTS.pay,...((d||{}).pay||{})},rates:{...FND_DEFAULTS.rates,...((d||{}).rates||{})},costByClass:{...((d||{}).costByClass||{})},costByJob:{...((d||{}).costByJob||{})}});
+// Defaults = AIME's Foundation earn codes (payroll list 12/23/2026). Cost code 1 for everything.
+const FND_PAY_TYPES=[["reg","Regular hours","REG"],["ot","Overtime hours","OT"],["trv","Travel hours","TRAVE"],["pto","PTO","PERSO"],["sick","Sick","SICK"],["vacation","Vacation","VAC"],["holiday","Holiday","HOL"],["per_diem","Per diem (1 per day)","PER"],["rig","Rig (1 per day)","RIG P"]];
+// App name → Foundation EE number + Foundation's "Last, First" name (Employee Condensed List 12/23/2026).
+const FND_EMPLOYEES={"Amanda Harvey":{"ee":"333","name":"Harvey, Amanda M"},"Allen Fairbrother":{"ee":"118","name":"Fairbrother, Allen C"},"Alan Robinson":{"ee":"276","name":"Robinson, Alan"},"Doug Friedel":{"ee":"125","name":"Friedel, Douglas M"},"Jaden Pugh":{"ee":"346","name":"Pugh, Jaden J"},"Brandon Milano":{"ee":"307","name":"Milano, Brandon J"},"Charles Acree":{"ee":"345","name":"Acree, Charles R"},"Chris Utz":{"ee":"254","name":"Utz, Christopher E"},"Christopher Dean":{"ee":"232","name":"Dean, Christopher"},"Connor Kestner":{"ee":"237","name":"Kestner, Connor L"},"Morgan Schramek":{"ee":"348","name":"Schramek, Morgan E"},"Eric Bowens":{"ee":"128","name":"Bowens, Eric S"},"Jackson Fama":{"ee":"339","name":"Fama, Jackson J"},"Jeff White":{"ee":"301","name":"White, Jeffery"},"Jessica Vance":{"ee":"255","name":"Vance, Jessica"},"John Baier":{"ee":"170","name":"Baier Jr, John D"},"Jordan Gorwell":{"ee":"272","name":"Gorwell, Jordan"},"Josh Gladhill":{"ee":"273","name":"Gladhill, Joshua A"},"Kevin Gabrish":{"ee":"260","name":"Gabrish, Kevin"},"Kurt Batterton":{"ee":"242","name":"Batterton, Kurt W"},"Leo Velez":{"ee":"331","name":"Velez, Leonardo A"},"Mark Hamilton":{"ee":"162","name":"Hamilton, Mark"},"Alejandro Figueroa":{"ee":"334","name":"Figueroa, Alejandro M"},"Matthew Custis":{"ee":"351","name":"Custis, Matthew R"},"Matthew Linton":{"ee":"327","name":"Linton, Matthew"},"Mike Gamble":{"ee":"247","name":"Gamble, Michael L"},"Mike Gamble III":{"ee":"252","name":"Gamble, III Michael L"},"Mike Seiler":{"ee":"344","name":"Seiler, Michael"},"Pat Gorman":{"ee":"303","name":"Gorman, Patrick"},"Paul Howard":{"ee":"249","name":"Howard, Paul"},"Rich Raborg":{"ee":"154","name":"Raborg, Richard L"},"Robert Neslein":{"ee":"263","name":"Neslein Jr, Robert J"},"Roland Long":{"ee":"274","name":"Long, Roland M"},"Steve Kestner":{"ee":"250","name":"Kestner, Steven T"},"Tom Hatfield":{"ee":"326","name":"Hatfield, Thomas"},"Troy Strother":{"ee":"121","name":"Strother, Troy"},"Tyrone Davis":{"ee":"204","name":"Davis, Tyrone"},"Walter Chicas-Luna":{"ee":"312","name":"Chicas-Luna, Walter M"},"Wyatt Gill":{"ee":"130","name":"Gill, Wyatt A"},"Peggy Carver":{"ee":"149","name":"Carver, Peggy A"},"Jacob Geiman":{"ee":"271","name":"Geiman, Jacob A"},"William Polacek":{"ee":"146","name":"Polacek, William"},"Martin Polacek":{"ee":"156","name":"Polacek, Martin F"},"Aidan Sullivan":{"ee":"328","name":"Sullivan, Aidan"},"Shawn Koontz":{"ee":"350","name":"Koontz, Shawn"},"Taylor Calp":{"ee":"352","name":"Calp, Taylor R"},"Richard Messer Jr":{"ee":"354","name":"Messer, Jr Richard L"},"Alexandra Solomon":{"ee":"355","name":"Solomon, Alexandra"},"Samuel Phelps":{"ee":"356","name":"Phelps, Samuel"},"Troy Dunn":{"ee":"357","name":"Dunn, Troy"},"Jamie Carter":{"ee":"358","name":"Carter, Jamie"},"Gaevin Dunnavant":{"ee":"359","name":"Dunnavant, Gaevin"},"Timothy Cochran":{"ee":"360","name":"Cochran, Timothy S"}};
+const FND_DEFAULTS={pay:Object.fromEntries(FND_PAY_TYPES.map(([k,,d])=>[k,d])),rates:{per_diem:"",rig:""},costDefault:"1",costByClass:{},costByJob:{},timeOffJob:"",employees:FND_EMPLOYEES};
+const fndMerge=(d)=>({...FND_DEFAULTS,...(d||{}),pay:{...FND_DEFAULTS.pay,...((d||{}).pay||{})},rates:{...FND_DEFAULTS.rates,...((d||{}).rates||{})},costByClass:{...((d||{}).costByClass||{})},costByJob:{...((d||{}).costByJob||{})},employees:{...FND_EMPLOYEES,...((d||{}).employees||{})}});
+// Match names loosely: case, periods, Jr/III and common nicknames (Mike = Michael…).
+const FND_NICK={mike:"michael",doug:"douglas",chris:"christopher",jeff:"jeffery",josh:"joshua",leo:"leonardo",pat:"patrick",rich:"richard",steve:"steven",tom:"thomas",will:"william",matt:"matthew",tim:"timothy",sam:"samuel",alex:"alexandra",rob:"robert",bob:"robert",dave:"david",dan:"daniel",jim:"james",joe:"joseph"};
+const fndKey=(n)=>{const w=String(n||"").toLowerCase().replace(/[.,]/g," ").split(/\s+/).filter(Boolean);const suf=w.includes("iii")?"iii":"";const core=w.filter(x=>!["jr","sr","ii","iii"].includes(x));if(!core.length)return "";const f=FND_NICK[core[0]]||core[0];return `${f} ${core[core.length-1]}${suf?" "+suf:""}`;};
+function fndEmpOf(settings,name){
+  const E=(settings&&settings.employees)||FND_EMPLOYEES;
+  if(E[name])return E[name];
+  const k=fndKey(name);if(!k)return null;
+  for(const [n,v] of Object.entries(E))if(fndKey(n)===k)return v;
+  return null;
+}
 const fndWeek=(off=0)=>{const d=new Date();const day=d.getDay();const mon=new Date(d);mon.setDate(d.getDate()-(day===0?6:day-1)+off*7);const sun=new Date(mon);sun.setDate(mon.getDate()+6);const iso=(x)=>`${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,"0")}-${String(x.getDate()).padStart(2,"0")}`;return[iso(mon),iso(sun)];};
 
 function fndBuildRows(cards,{settings,jobNo,eeOf,clsOf}){
@@ -2161,7 +2174,8 @@ function fndBuildRows(cards,{settings,jobNo,eeOf,clsOf}){
     const paidOff=["pto","sick","vacation","holiday"].includes(type);
     const job=paidOff?(S.timeOffJob||""):jobNo(c);const pc=S.pay[type]||type.toUpperCase();
     const k=key(c,job,pc);const cls=c.classification||clsOf(c.worker_name)||"";
-    const r=rows.get(k)||{employee:c.worker_name,ee:eeOf(c.worker_name)||"",date:c.date,job,cost:costFor(job,cls),hours:0,pay:pc,amount:null,cards:0};
+    const fe=fndEmpOf(S,c.worker_name);
+    const r=rows.get(k)||{employee:(fe&&fe.name)||c.worker_name,appName:c.worker_name,ee:(fe&&fe.ee)||eeOf(c.worker_name)||"",date:c.date,job,cost:costFor(job,cls),hours:0,pay:pc,amount:null,cards:0};
     r.hours+=hours||0;if(amount!=null)r.amount=(r.amount||0)+amount;r.cards++;rows.set(k,r);
   };
   const sorted=[...cards].sort((a,b)=>(a.worker_name||"").localeCompare(b.worker_name||"")||(a.date||"").localeCompare(b.date||"")||String(jobNo(a)).localeCompare(String(jobNo(b))));
@@ -2220,7 +2234,7 @@ function FoundationExport({user,projects}){
   const use=incExported?approved:approved.filter(c=>!c.foundation_exported_at);
   const rows=useMemo(()=>fndBuildRows(use,{settings,jobNo,eeOf:(n)=>crewMap[n]?.ee_number||"",clsOf:(n)=>crewMap[n]?.classification||""}),[use.length,settings,crew,mfg,projects,cards,incExported]);
   const byDiv={};pending.forEach(c=>{const d=divOf(c);(byDiv[d]=byDiv[d]||[]).push(c);});
-  const missEe=[...new Set(rows.filter(r=>!r.ee).map(r=>r.employee))];
+  const missEe=[...new Set(rows.filter(r=>!r.ee).map(r=>r.appName||r.employee))];
   const missCost=rows.filter(r=>!r.cost).length;
   const missJob=rows.filter(r=>!r.job).length;
   const missRate=FND_PAY_TYPES.filter(([k])=>["per_diem","rig"].includes(k)).filter(([k])=>rows.some(r=>r.pay===settings.pay[k])&&!(parseFloat(settings.rates[k])>=0)).map(([,l])=>l);
@@ -2284,7 +2298,7 @@ function FoundationExport({user,projects}){
           <div style={{...cardS,marginBottom:12,padding:0,overflowX:"auto"}}>
             <div style={{fontSize:11,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",fontWeight:800,padding:"10px 12px"}}>Totals by employee · {rows.length} import rows from {use.length} cards</div>
             <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}><thead><tr>{["Employee","EE #",...[...new Set(rows.map(r=>r.pay))],"Total hrs"].map(h=><th key={h} style={{textAlign:"left",padding:"6px 10px",color:T.muted,fontSize:10,textTransform:"uppercase",whiteSpace:"nowrap"}}>{h}</th>)}</tr></thead>
-              <tbody>{Object.entries(empTot).map(([e,t])=>(<tr key={e} style={{borderTop:`1px solid ${T.border}`}}><td style={{padding:"6px 10px",whiteSpace:"nowrap"}}>{e}</td><td style={{padding:"6px 10px",color:crewMap[e]?.ee_number?T.text:T.yellow}}>{crewMap[e]?.ee_number||"—"}</td>
+              <tbody>{Object.entries(empTot).map(([e,t])=>(<tr key={e} style={{borderTop:`1px solid ${T.border}`}}><td style={{padding:"6px 10px",whiteSpace:"nowrap"}}>{e}</td>{(()=>{const ee=(rows.find(r=>r.employee===e)||{}).ee;return <td style={{padding:"6px 10px",color:ee?T.text:T.yellow}}>{ee||"—"}</td>;})()}
                 {[...new Set(rows.map(r=>r.pay))].map(pc=><td key={pc} style={{padding:"6px 10px"}}>{t.byPay[pc]?fndN(t.byPay[pc]):rows.some(r=>r.employee===e&&r.pay===pc)?"✓":""}</td>)}<td style={{padding:"6px 10px",fontWeight:800}}>{fndN(t.hrs)}</td></tr>))}</tbody></table>
           </div>
           <details style={{...cardS,marginBottom:12}}><summary style={{cursor:"pointer",fontSize:12.5,fontWeight:700}}>Preview the import rows ({rows.length})</summary>
@@ -2322,13 +2336,20 @@ function FoundationExport({user,projects}){
         <input disabled={!canEdit} value={settings.timeOffJob||""} onChange={e=>setSettings(s=>({...s,timeOffJob:e.target.value}))} onBlur={()=>saveSettings(settings)} placeholder="Leave blank if Foundation doesn't need one" style={inp}/>
       </div>
     </div>}
-    {view==="ee"&&<div style={{...cardS}}>
-      <div style={{fontSize:13,fontWeight:800,marginBottom:4}}>Foundation EE numbers</div>
-      <div style={{fontSize:11.5,color:T.muted,marginBottom:10}}>Each employee's number in Foundation. Saves when you leave the box.</div>
-      {crew.filter(c=>c.active!==false).map(c=>(<div key={c.id} style={{display:"grid",gridTemplateColumns:"1fr 120px",gap:8,alignItems:"center",padding:"5px 0",borderTop:`1px solid ${T.border}`}}>
-        <span style={{fontSize:13}}>{c.name}<span style={{color:T.muted,fontSize:11}}>{c.classification?` · ${c.classification}`:""}</span></span>
-        <input disabled={!canEdit||noEe} defaultValue={c.ee_number||""} onBlur={e=>{if((e.target.value||"")!==(c.ee_number||""))saveEe(c,e.target.value);}} placeholder="EE #" style={{...inp,padding:"6px 9px",fontSize:12.5,background:c.ee_number?inp.background:T.yellow+"18"}}/></div>))}
-    </div>}
+    {view==="ee"&&(()=>{
+      const names=[...new Set([...crew.filter(c=>c.active!==false).map(c=>c.name),...(cards||[]).map(c=>c.worker_name)].filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+      const setEmp=(n,patch)=>{const cur=fndEmpOf(settings,n)||{ee:"",name:""};const next={...settings,employees:{...settings.employees,[n]:{...cur,...patch}}};saveSettings(next);};
+      const missing=names.filter(n=>!(fndEmpOf(settings,n)||{}).ee);
+      return(<div style={{...cardS}}>
+        <div style={{fontSize:13,fontWeight:800,marginBottom:4}}>Foundation EE numbers</div>
+        <div style={{fontSize:11.5,color:T.muted,marginBottom:10,lineHeight:1.5}}>Filled in from the Foundation employee list. The export uses the Foundation name (Last, First) and EE number. Saves when you leave a box.{missing.length?<span style={{color:T.yellow}}> {missing.length} without an EE number.</span>:null}</div>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 80px",gap:8,fontSize:10,color:T.muted,textTransform:"uppercase",letterSpacing:"0.6px",padding:"0 0 4px"}}><span>In the app</span><span>In Foundation</span><span>EE #</span></div>
+        {names.map(n=>{const fe=fndEmpOf(settings,n)||{};return(<div key={n} style={{display:"grid",gridTemplateColumns:"1fr 1fr 80px",gap:8,alignItems:"center",padding:"5px 0",borderTop:`1px solid ${T.border}`}}>
+          <span style={{fontSize:12.5}}>{n}</span>
+          <input disabled={!canEdit} defaultValue={fe.name||""} onBlur={e=>{if((e.target.value||"")!==(fe.name||""))setEmp(n,{name:e.target.value.trim()});}} placeholder="Last, First" style={{...inp,padding:"6px 8px",fontSize:12}}/>
+          <input disabled={!canEdit} defaultValue={fe.ee||""} onBlur={e=>{if((e.target.value||"")!==(fe.ee||""))setEmp(n,{ee:e.target.value.trim()});}} placeholder="EE #" style={{...inp,padding:"6px 8px",fontSize:12,background:fe.ee?inp.background:T.yellow+"18"}}/>
+        </div>);})}
+      </div>);})()}
   </div>);
 }
 
