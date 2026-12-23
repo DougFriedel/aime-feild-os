@@ -2136,17 +2136,214 @@ function ReceiptMigrationTool(){
 
 
 /* ── Accounting: AP Invoices + approved time cards for payroll ── */
+/* ═══════════════════════════════════════════════════════════════════
+   FOUNDATION TIME CARD EXPORT
+   Turns every APPROVED time card in a pay period into Foundation's
+   timecard import layout (the "Template" sheet AIME accounting supplied):
+   Employee | EE Number | Date Worked | Job Number | Cost Code | Hours | Pay Code | Amount Paid
+   One row per employee + date + job + pay code; hours from several cards
+   that day add together. Pay codes, cost codes, rates and EE numbers come
+   from Foundation Settings, so accounting can fill them in without an app
+   update. Cost code is picked in this order: job → classification → default.
+   ═══════════════════════════════════════════════════════════════════ */
+const fndN=(x)=>{const v=Math.round((parseFloat(x)||0)*100)/100;return Number.isInteger(v)?String(v):v.toFixed(2);};
+const FND_HEADERS=["Employee","EE Number","Date Worked","Job Number","Cost Code","Hours","Pay Code","Amount Paid"];
+const FND_PAY_TYPES=[["reg","Regular hours","REG"],["ot","Overtime hours","OT"],["trv","Travel hours","TRV"],["pto","PTO","PTO"],["sick","Sick","SICK"],["vacation","Vacation","VAC"],["holiday","Holiday","HOL"],["per_diem","Per diem (1 per day)","PD"],["rig","Rig (1 per day)","RIG"]];
+const FND_DEFAULTS={pay:Object.fromEntries(FND_PAY_TYPES.map(([k,,d])=>[k,d])),rates:{per_diem:"",rig:""},costDefault:"",costByClass:{},costByJob:{},timeOffJob:""};
+const fndMerge=(d)=>({...FND_DEFAULTS,...(d||{}),pay:{...FND_DEFAULTS.pay,...((d||{}).pay||{})},rates:{...FND_DEFAULTS.rates,...((d||{}).rates||{})},costByClass:{...((d||{}).costByClass||{})},costByJob:{...((d||{}).costByJob||{})}});
+const fndWeek=(off=0)=>{const d=new Date();const day=d.getDay();const mon=new Date(d);mon.setDate(d.getDate()-(day===0?6:day-1)+off*7);const sun=new Date(mon);sun.setDate(mon.getDate()+6);const iso=(x)=>`${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,"0")}-${String(x.getDate()).padStart(2,"0")}`;return[iso(mon),iso(sun)];};
+
+function fndBuildRows(cards,{settings,jobNo,eeOf,clsOf}){
+  const S=fndMerge(settings);const rows=new Map();const n=(v)=>parseFloat(v)||0;
+  const costFor=(job,cls)=>(job&&S.costByJob[job])||(cls&&S.costByClass[cls])||S.costDefault||"";
+  const key=(c,job,pc)=>`${c.worker_name}|${c.date}|${job}|${pc}`;
+  const add=(c,type,hours,amount)=>{
+    const paidOff=["pto","sick","vacation","holiday"].includes(type);
+    const job=paidOff?(S.timeOffJob||""):jobNo(c);const pc=S.pay[type]||type.toUpperCase();
+    const k=key(c,job,pc);const cls=c.classification||clsOf(c.worker_name)||"";
+    const r=rows.get(k)||{employee:c.worker_name,ee:eeOf(c.worker_name)||"",date:c.date,job,cost:costFor(job,cls),hours:0,pay:pc,amount:null,cards:0};
+    r.hours+=hours||0;if(amount!=null)r.amount=(r.amount||0)+amount;r.cards++;rows.set(k,r);
+  };
+  const sorted=[...cards].sort((a,b)=>(a.worker_name||"").localeCompare(b.worker_name||"")||(a.date||"").localeCompare(b.date||"")||String(jobNo(a)).localeCompare(String(jobNo(b))));
+  const daily=new Set();
+  for(const c of sorted){
+    if(["pto","sick","vacation","holiday"].includes(c.source)){add(c,c.source,n(c.reg_hours)||n(c.total_hours));continue;}
+    if(n(c.reg_hours))add(c,"reg",n(c.reg_hours));
+    if(n(c.ot_hours))add(c,"ot",n(c.ot_hours));
+    if(n(c.travel_hours))add(c,"trv",n(c.travel_hours));
+    for(const [flag,type] of [["per_diem_day","per_diem"],["rig_day","rig"]]){
+      if(!c[flag])continue;const dk=`${c.worker_name}|${c.date}|${type}`;if(daily.has(dk))continue;daily.add(dk);   // one per person per day
+      const rate=parseFloat(S.rates[type]);add(c,type,0,isNaN(rate)?null:rate);
+    }
+  }
+  return[...rows.values()].map(r=>({...r,hours:Math.round(r.hours*100)/100}));
+}
+function fndDownload(rows,from,to,kind){
+  // Excel date serial (whole day, no time) so Foundation reads a plain date.
+  const serial=(iso)=>(Date.UTC(+iso.slice(0,4),+iso.slice(5,7)-1,+iso.slice(8,10))-Date.UTC(1899,11,30))/86400000;
+  const aoa=[FND_HEADERS,...rows.map(r=>[r.employee,r.ee||"",kind==="csv"?r.date.slice(5,7)+"/"+r.date.slice(8,10)+"/"+r.date.slice(0,4):serial(r.date),r.job||"",r.cost||"",r.hours||"",r.pay,r.amount==null?"":Math.round(r.amount*100)/100])];
+  const ws=XLSX.utils.aoa_to_sheet(aoa);
+  if(kind!=="csv"){for(let i=2;i<=aoa.length;i++){const c=ws["C"+i];if(c){c.t="n";c.z="mm/dd/yyyy";}}ws["!cols"]=[{wch:24},{wch:11},{wch:12},{wch:12},{wch:12},{wch:8},{wch:10},{wch:12}];}
+  const name=`Foundation_Time_Cards_${from}_to_${to}`;
+  if(kind==="csv"){const csv=XLSX.utils.sheet_to_csv(ws);const blob=new Blob([csv],{type:"text/csv"});const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name+".csv";document.body.appendChild(a);a.click();a.remove();return;}
+  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,"Template");XLSX.writeFile(wb,name+".xlsx");
+}
+
+function FoundationExport({user,projects}){
+  const [[from,to],setRange]=useState(fndWeek(-1));
+  const [settings,setSettings]=useState(FND_DEFAULTS);const [setId,setSetId]=useState(null);const [noTable,setNoTable]=useState(false);
+  const [crew,setCrew]=useState([]);const [noEe,setNoEe]=useState(false);const [mfg,setMfg]=useState([]);
+  const [cards,setCards]=useState(null);const [loading,setLoading]=useState(false);const [err,setErr]=useState("");
+  const [view,setView]=useState("export");const [incExported,setIncExported]=useState(false);const [saving,setSaving]=useState(false);const [msg,setMsg]=useState("");
+  const canEdit=user.role==="admin"||user.role==="accounting";
+  useEffect(()=>{(async()=>{
+    try{const r=await sb(`/foundation_settings?select=*&limit=1`,{silent:true});const row=Array.isArray(r)?r[0]:null;if(row){setSettings(fndMerge(row.data));setSetId(row.id);}}catch(e){setNoTable(true);}
+    try{setCrew(await sb(`/crew_members?select=id,name,classification,ee_number,active&order=name.asc`,{silent:true})||[]);}
+    catch(e){setNoEe(true);try{setCrew(await sb(`/crew_members?select=id,name,classification,active&order=name.asc`)||[]);}catch(e2){}}
+    try{setMfg(await sb(`/mfg_jobs?select=id,job_number`,{silent:true})||[]);}catch(e){}
+  })();},[]);
+  async function load(){
+    setLoading(true);setErr("");setMsg("");
+    try{setCards(await rlAll(`/time_cards?date=gte.${from}&date=lte.${to}&select=*&order=id.asc`));}catch(e){setErr(e.message);}
+    setLoading(false);
+  }
+  useEffect(()=>{load();},[from,to]);
+  const projMap=useMemo(()=>Object.fromEntries((projects||[]).map(p=>[p.id,p])),[projects]);
+  const mfgMap=useMemo(()=>Object.fromEntries(mfg.map(j=>[j.id,j.job_number])),[mfg]);
+  const crewMap=useMemo(()=>Object.fromEntries(crew.map(c=>[c.name,c])),[crew]);
+  const jobNo=(c)=>c.project_id?(projMap[c.project_id]?.name||""):c.mfg_job_id?(mfgMap[c.mfg_job_id]||""):"";
+  const divOf=(c)=>c.mfg_job_id?"Manufacturing":(projMap[c.project_id]?.division||c.division||"No job");
+  const all=(cards||[]).filter(c=>c.status!=="denied"&&c.status!=="rejected");
+  const pending=all.filter(c=>c.status!=="approved");
+  const approved=all.filter(c=>c.status==="approved");
+  const already=approved.filter(c=>c.foundation_exported_at);
+  const use=incExported?approved:approved.filter(c=>!c.foundation_exported_at);
+  const rows=useMemo(()=>fndBuildRows(use,{settings,jobNo,eeOf:(n)=>crewMap[n]?.ee_number||"",clsOf:(n)=>crewMap[n]?.classification||""}),[use.length,settings,crew,mfg,projects,cards,incExported]);
+  const byDiv={};pending.forEach(c=>{const d=divOf(c);(byDiv[d]=byDiv[d]||[]).push(c);});
+  const missEe=[...new Set(rows.filter(r=>!r.ee).map(r=>r.employee))];
+  const missCost=rows.filter(r=>!r.cost).length;
+  const missJob=rows.filter(r=>!r.job).length;
+  const missRate=FND_PAY_TYPES.filter(([k])=>["per_diem","rig"].includes(k)).filter(([k])=>rows.some(r=>r.pay===settings.pay[k])&&!(parseFloat(settings.rates[k])>=0)).map(([,l])=>l);
+  const empTot={};rows.forEach(r=>{const e=empTot[r.employee]=empTot[r.employee]||{hrs:0,byPay:{}};e.hrs+=r.hours||0;e.byPay[r.pay]=(e.byPay[r.pay]||0)+(r.hours||0);});
+  async function markExported(){
+    if(!use.length)return;if(!window.confirm(`Mark ${use.length} time cards as sent to Foundation? They'll be skipped on future exports unless you tick "include already-sent".`))return;
+    setSaving(true);const at=new Date().toISOString();const ids=use.map(c=>c.id);
+    try{for(let i=0;i<ids.length;i+=100){await sb(`/time_cards?id=in.(${ids.slice(i,i+100).join(",")})`,{method:"PATCH",body:{foundation_exported_at:at,foundation_exported_by:user.name}});}
+      setMsg(`✓ ${ids.length} time cards marked as sent to Foundation.`);await load();}
+    catch(e){setErr(/foundation_exported/.test(String(e.message))?"Run foundation_export_migration.sql in Supabase first.":e.message);}
+    setSaving(false);
+  }
+  async function saveSettings(next){
+    setSettings(next);if(!canEdit)return;
+    try{
+      if(setId)await sb(`/foundation_settings?id=eq.${setId}`,{method:"PATCH",body:{data:next,updated_by:user.name,updated_at:new Date().toISOString()}});
+      else{const r=await sb(`/foundation_settings`,{method:"POST",body:{data:next,updated_by:user.name},prefer:"return=representation"});const row=Array.isArray(r)?r[0]:r;if(row)setSetId(row.id);}
+    }catch(e){setErr(/foundation_settings/.test(String(e.message))?"Run foundation_export_migration.sql in Supabase to save these settings.":e.message);}
+  }
+  async function saveEe(c,val){
+    setCrew(cs=>cs.map(x=>x.id===c.id?{...x,ee_number:val}:x));
+    try{await API.crew.update(c.id,{ee_number:val.trim()||null});}catch(e){setErr(/ee_number/.test(String(e.message))?"Run foundation_export_migration.sql in Supabase to save EE numbers.":e.message);}
+  }
+  const tabBtn=(id,l)=>(<button key={id} onClick={()=>setView(id)} style={{flex:1,padding:"8px",background:view===id?T.blue:"none",color:view===id?"#000":T.muted,border:"none",borderRadius:9,fontSize:12.5,fontWeight:800,cursor:"pointer",fontFamily:"inherit"}}>{l}</button>);
+  const warn=(t,c=T.yellow)=>(<div style={{fontSize:12.5,color:c,background:c+"14",border:`1px solid ${c}40`,borderRadius:10,padding:"8px 12px",marginBottom:8,lineHeight:1.5}}>{t}</div>);
+  const usedClasses=[...new Set([...crew.map(c=>c.classification),...(cards||[]).map(c=>c.classification)].filter(Boolean))].sort();
+  const usedJobs=[...new Set((cards||[]).map(jobNo).filter(Boolean))].sort();
+  return(<div>
+    <div style={{display:"flex",background:T.surface,borderRadius:11,padding:4,marginBottom:12,gap:4}}>{tabBtn("export","📤 Export")}{tabBtn("settings","⚙️ Settings")}{tabBtn("ee","👷 EE Numbers")}</div>
+    {(noTable||noEe)&&warn("Run foundation_export_migration.sql in Supabase to save settings and EE numbers. The export still works with the defaults until then.",T.orange)}
+    {err&&warn(err,T.red)}{msg&&warn(msg,T.green)}
+    {view==="export"&&<>
+      <div style={{...cardS,marginBottom:12}}>
+        <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"end"}}>
+          <div><label style={lbl}>From</label><input type="date" value={from} onChange={e=>setRange([e.target.value,to])} style={{...inp,padding:"8px 10px",fontSize:13}}/></div>
+          <div><label style={lbl}>To</label><input type="date" value={to} onChange={e=>setRange([from,e.target.value])} style={{...inp,padding:"8px 10px",fontSize:13}}/></div>
+          {[["Last week",-1],["This week",0]].map(([l,o])=>{const w=fndWeek(o);return <button key={l} onClick={()=>setRange(w)} style={{...ghostBtn,padding:"9px 12px",fontSize:12,borderColor:from===w[0]&&to===w[1]?T.blue:T.border,color:from===w[0]&&to===w[1]?T.blue:T.sub}}>{l}</button>;})}
+        </div>
+      </div>
+      {loading&&<Spinner/>}
+      {!loading&&cards&&<>
+        {pending.length>0
+          ?<div style={{...cardS,marginBottom:12,borderLeft:`3px solid ${T.red}`}}>
+            <div style={{fontSize:13.5,fontWeight:800,color:T.red,marginBottom:6}}>⏳ {pending.length} time card{pending.length===1?"":"s"} still waiting on PM approval</div>
+            <div style={{fontSize:12,color:T.muted,marginBottom:8}}>The export unlocks once every PM has approved their crew's cards for this pay period.</div>
+            {Object.entries(byDiv).map(([d,l])=>(<div key={d} style={{fontSize:12.5,padding:"4px 0",borderTop:`1px solid ${T.border}`}}><b>{d}</b> — {l.length} card{l.length===1?"":"s"}: {[...new Set(l.map(c=>c.worker_name))].join(", ")}</div>))}
+          </div>
+          :approved.length>0&&warn(`✅ All ${approved.length} time cards for this pay period are approved.`,T.green)}
+        {!approved.length&&!pending.length&&warn("No time cards in this date range.",T.muted)}
+        {already.length>0&&<label style={{display:"flex",gap:8,alignItems:"center",fontSize:12.5,color:T.sub,marginBottom:10,cursor:"pointer"}}><input type="checkbox" checked={incExported} onChange={e=>setIncExported(e.target.checked)}/>Include {already.length} card{already.length===1?"":"s"} already sent to Foundation ({fmtDate(String(already[0].foundation_exported_at).slice(0,10))})</label>}
+        {rows.length>0&&<>
+          {missEe.length>0&&warn(<>⚠️ No EE number for {missEe.length} employee{missEe.length===1?"":"s"}: {missEe.join(", ")}. Add them on the <b>EE Numbers</b> tab.</>)}
+          {missCost>0&&warn(<>⚠️ {missCost} row{missCost===1?"":"s"} without a cost code. Set them on the <b>Settings</b> tab.</>)}
+          {missJob>0&&warn(<>ℹ️ {missJob} row{missJob===1?" has":"s have"} no job number (time off, or cards not on a job). Set a default job for time off on <b>Settings</b> if Foundation needs one.</>,T.blue)}
+          {missRate.length>0&&warn(<>ℹ️ No $ rate set for {missRate.join(" / ")} — those rows go out with a blank Amount Paid.</>,T.blue)}
+          <div style={{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap"}}>
+            <button disabled={pending.length>0} onClick={()=>fndDownload(rows,from,to,"xlsx")} style={{...primBtn,flex:2,borderRadius:12,opacity:pending.length?0.4:1}}>📥 Download for Foundation (Excel)</button>
+            <button disabled={pending.length>0} onClick={()=>fndDownload(rows,from,to,"csv")} style={{...ghostBtn,flex:1,borderRadius:12,opacity:pending.length?0.4:1}}>CSV</button>
+            <button disabled={pending.length>0||saving} onClick={markExported} style={{...ghostBtn,flex:1.4,borderRadius:12,opacity:pending.length?0.4:1,borderColor:T.green,color:T.green}}>✓ Mark as sent</button>
+          </div>
+          <div style={{...cardS,marginBottom:12,padding:0,overflowX:"auto"}}>
+            <div style={{fontSize:11,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",fontWeight:800,padding:"10px 12px"}}>Totals by employee · {rows.length} import rows from {use.length} cards</div>
+            <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}><thead><tr>{["Employee","EE #",...[...new Set(rows.map(r=>r.pay))],"Total hrs"].map(h=><th key={h} style={{textAlign:"left",padding:"6px 10px",color:T.muted,fontSize:10,textTransform:"uppercase",whiteSpace:"nowrap"}}>{h}</th>)}</tr></thead>
+              <tbody>{Object.entries(empTot).map(([e,t])=>(<tr key={e} style={{borderTop:`1px solid ${T.border}`}}><td style={{padding:"6px 10px",whiteSpace:"nowrap"}}>{e}</td><td style={{padding:"6px 10px",color:crewMap[e]?.ee_number?T.text:T.yellow}}>{crewMap[e]?.ee_number||"—"}</td>
+                {[...new Set(rows.map(r=>r.pay))].map(pc=><td key={pc} style={{padding:"6px 10px"}}>{t.byPay[pc]?fndN(t.byPay[pc]):rows.some(r=>r.employee===e&&r.pay===pc)?"✓":""}</td>)}<td style={{padding:"6px 10px",fontWeight:800}}>{fndN(t.hrs)}</td></tr>))}</tbody></table>
+          </div>
+          <details style={{...cardS,marginBottom:12}}><summary style={{cursor:"pointer",fontSize:12.5,fontWeight:700}}>Preview the import rows ({rows.length})</summary>
+            <div style={{overflowX:"auto",marginTop:8}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:11.5}}><thead><tr>{FND_HEADERS.map(h=><th key={h} style={{textAlign:"left",padding:"4px 8px",color:T.muted,fontSize:10,whiteSpace:"nowrap"}}>{h}</th>)}</tr></thead>
+              <tbody>{rows.slice(0,400).map((r,i)=>(<tr key={i} style={{borderTop:`1px solid ${T.border}`}}>{[r.employee,r.ee,r.date,r.job,r.cost,r.hours||"",r.pay,r.amount==null?"":"$"+r.amount.toFixed(2)].map((v,j)=><td key={j} style={{padding:"4px 8px",whiteSpace:"nowrap",background:(j===1||j===4)&&!v?T.yellow+"22":"none"}}>{v}</td>)}</tr>))}</tbody></table></div>
+          </details>
+        </>}
+      </>}
+    </>}
+    {view==="settings"&&<div>
+      {!canEdit&&warn("Only admins and accounting can change these.",T.muted)}
+      <div style={{...cardS,marginBottom:12}}>
+        <div style={{fontSize:13,fontWeight:800,marginBottom:8}}>Pay codes</div>
+        <div style={{fontSize:11.5,color:T.muted,marginBottom:8}}>Type the code Foundation uses for each kind of time.</div>
+        {FND_PAY_TYPES.map(([k,l])=>(<div key={k} style={{display:"grid",gridTemplateColumns:"1fr 110px 110px",gap:8,alignItems:"center",marginBottom:6}}>
+          <span style={{fontSize:12.5}}>{l}</span>
+          <input disabled={!canEdit} value={settings.pay[k]||""} onChange={e=>setSettings(s=>({...s,pay:{...s.pay,[k]:e.target.value}}))} onBlur={()=>saveSettings(settings)} style={{...inp,padding:"7px 9px",fontSize:12.5}}/>
+          {["per_diem","rig"].includes(k)?<input disabled={!canEdit} type="number" step="0.01" placeholder="$ / day" value={settings.rates[k]||""} onChange={e=>setSettings(s=>({...s,rates:{...s.rates,[k]:e.target.value}}))} onBlur={()=>saveSettings(settings)} style={{...inp,padding:"7px 9px",fontSize:12.5}}/>:<span/>}
+        </div>))}
+      </div>
+      <div style={{...cardS,marginBottom:12}}>
+        <div style={{fontSize:13,fontWeight:800,marginBottom:4}}>Cost codes</div>
+        <div style={{fontSize:11.5,color:T.muted,marginBottom:10,lineHeight:1.5}}>Used in this order: a code set for the <b>job</b>, then for the <b>classification</b>, then the <b>default</b>. Fill in only what AIME uses.</div>
+        <label style={lbl}>Default cost code (all labor)</label>
+        <input disabled={!canEdit} value={settings.costDefault||""} onChange={e=>setSettings(s=>({...s,costDefault:e.target.value}))} onBlur={()=>saveSettings(settings)} style={{...inp,marginBottom:10}}/>
+        <label style={lbl}>By classification</label>
+        {usedClasses.length===0&&<div style={{fontSize:12,color:T.muted,marginBottom:8}}>No classifications found.</div>}
+        {usedClasses.map(c=>(<div key={c} style={{display:"grid",gridTemplateColumns:"1fr 130px",gap:8,alignItems:"center",marginBottom:5}}><span style={{fontSize:12.5}}>{c}</span>
+          <input disabled={!canEdit} value={settings.costByClass[c]||""} onChange={e=>setSettings(s=>({...s,costByClass:{...s.costByClass,[c]:e.target.value}}))} onBlur={()=>saveSettings(settings)} style={{...inp,padding:"6px 9px",fontSize:12.5}}/></div>))}
+        <label style={{...lbl,marginTop:10}}>By job (jobs in the pay period on the Export tab)</label>
+        {usedJobs.length===0&&<div style={{fontSize:12,color:T.muted,marginBottom:8}}>No jobs in the selected pay period.</div>}
+        {usedJobs.map(j=>(<div key={j} style={{display:"grid",gridTemplateColumns:"1fr 130px",gap:8,alignItems:"center",marginBottom:5}}><span style={{fontSize:12.5}}>{j}</span>
+          <input disabled={!canEdit} value={settings.costByJob[j]||""} onChange={e=>setSettings(s=>({...s,costByJob:{...s.costByJob,[j]:e.target.value}}))} onBlur={()=>saveSettings(settings)} style={{...inp,padding:"6px 9px",fontSize:12.5}}/></div>))}
+        <label style={{...lbl,marginTop:10}}>Job number for PTO / sick / vacation / holiday rows (optional)</label>
+        <input disabled={!canEdit} value={settings.timeOffJob||""} onChange={e=>setSettings(s=>({...s,timeOffJob:e.target.value}))} onBlur={()=>saveSettings(settings)} placeholder="Leave blank if Foundation doesn't need one" style={inp}/>
+      </div>
+    </div>}
+    {view==="ee"&&<div style={{...cardS}}>
+      <div style={{fontSize:13,fontWeight:800,marginBottom:4}}>Foundation EE numbers</div>
+      <div style={{fontSize:11.5,color:T.muted,marginBottom:10}}>Each employee's number in Foundation. Saves when you leave the box.</div>
+      {crew.filter(c=>c.active!==false).map(c=>(<div key={c.id} style={{display:"grid",gridTemplateColumns:"1fr 120px",gap:8,alignItems:"center",padding:"5px 0",borderTop:`1px solid ${T.border}`}}>
+        <span style={{fontSize:13}}>{c.name}<span style={{color:T.muted,fontSize:11}}>{c.classification?` · ${c.classification}`:""}</span></span>
+        <input disabled={!canEdit||noEe} defaultValue={c.ee_number||""} onBlur={e=>{if((e.target.value||"")!==(c.ee_number||""))saveEe(c,e.target.value);}} placeholder="EE #" style={{...inp,padding:"6px 9px",fontSize:12.5,background:c.ee_number?inp.background:T.yellow+"18"}}/></div>))}
+    </div>}
+  </div>);
+}
+
 function AccountingScreen({user,projects,onBack,initialQ}){
   const [tab,setTab]=useState("ap");
   return(<div style={{background:T.bg,minHeight:"100vh",fontFamily:"inherit",color:T.text}}>
     <TopBar title="💵 Accounting" onBack={onBack}/>
     <div style={{padding:"14px 16px 80px"}}>
       <div style={{display:"flex",background:T.surface,borderRadius:12,padding:4,marginBottom:14,gap:4}}>
-        {[["ap","🧾 AP Invoices"],["timecards","⏱️ Time Cards (approved)"]].map(([id,l])=>(
+        {[["ap","🧾 AP Invoices"],["timecards","⏱️ Time Cards (approved)"],...((user.role==="admin"||user.role==="accounting")?[["foundation","📤 Foundation"]]:[])].map(([id,l])=>(
           <button key={id} onClick={()=>setTab(id)} style={{flex:1,padding:"9px",background:tab===id?T.teal:"none",color:tab===id?"#000":T.muted,border:"none",borderRadius:10,fontSize:13,fontWeight:800,cursor:"pointer",fontFamily:"inherit"}}>{l}</button>))}
       </div>
       {tab==="ap"&&<ApInvoicesScreen user={user} projects={projects} embedded initialQ={initialQ}/>}
       {tab==="timecards"&&<TimeCardsScreen user={user} projects={projects} embedded approvedOnly readOnly={user.role!=="admin"}/>}
+      {tab==="foundation"&&<FoundationExport user={user} projects={projects}/>}
     </div>
   </div>);
 }
