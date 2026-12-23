@@ -23456,6 +23456,7 @@ function useContractPosition(project,refreshKey){
   const [d,setD]=useState({cos:[],invoices:[],payApps:[],loading:true});
   useEffect(()=>{
     let dead=false;
+    if(!project||!project.id){setD({cos:[],invoices:[],payApps:[],loading:false});return;}
     (async()=>{
       const [cos,inv,pa]=await Promise.all([
         API.changeOrders.forProject(project.id).catch(()=>[]),
@@ -23465,9 +23466,9 @@ function useContractPosition(project,refreshKey){
       if(!dead)setD({cos:cos||[],invoices:inv||[],payApps:pa||[],loading:false});
     })();
     return()=>{dead=true;};
-  },[project.id,refreshKey]);
-  const isContract=project.job_type==="Contract";
-  const original=parseFloat(isContract?project.contract_value:project.estimated_budget)||0;
+  },[project&&project.id,refreshKey]);
+  const isContract=!!project&&project.job_type==="Contract";
+  const original=project?parseFloat(isContract?project.contract_value:project.estimated_budget)||0:0;
   const approvedCO=d.cos.filter(c=>c.status==="Approved").reduce((s,c)=>s+(parseFloat(c.amount)||0),0);
   const pendingCO=d.cos.filter(c=>c.status==="Pending").reduce((s,c)=>s+(parseFloat(c.amount)||0),0);
   const current=original+(isContract?approvedCO:0);
@@ -24307,6 +24308,21 @@ function InvoiceForm({project,mfgJob,user,invoice,onBack,onSaved,onErr}){
   const retainAmount=subtotal*((parseFloat(f.retainage_pct)||0)/100);
   const total=subtotal+taxAmount-retainAmount;
 
+  // Contract jobs: one tap bills whatever is left on the contract
+  // (contract + approved COs − every other sent invoice − lines already here).
+  const cpos=useContractPosition(!mfgJob&&project&&project.job_type==="Contract"?project:null,0);
+  const contractLeft=(()=>{
+    if(mfgJob||!cpos.isContract||cpos.loading)return 0;
+    const mine=invoice?.id?(cpos.invoices.find(i=>i.id===invoice.id)||{}):{};
+    const other=Math.max(0,cpos.invoiced-(["draft","void"].includes(mine.status)?0:(parseFloat(mine.total)||0)));
+    return Math.round((cpos.current-other-subtotal)*100)/100;
+  })();
+  function billRemaining(){
+    if(contractLeft<0.01)return;
+    setLines(ls=>[...ls,{id:uid(),description:`Remaining contract balance${cpos.approvedCO?` (contract ${"$"+cpos.original.toLocaleString("en-US",{minimumFractionDigits:2})} + approved change orders ${"$"+cpos.approvedCO.toLocaleString("en-US",{minimumFractionDigits:2})})`:""}`,qty:1,unit:"LS",unit_price:contractLeft.toFixed(2),source:{type:"contract_balance"}}]);
+    if(!f.description)set("description","Final contract invoice");
+  }
+
   // Auto-number new invoices
   useEffect(()=>{
     if(isNew&&!f.invoice_no){
@@ -24511,6 +24527,9 @@ ${f.notes?`<div class="note"><strong>Notes:</strong> ${esc(f.notes).replace(/\n/
           ↓ Pull Unbilled {mfgJob?"Labor":"Work"}
         </button>
       </div>
+      {contractLeft>=0.01&&<button onClick={billRemaining} style={{...primBtn,width:"100%",borderRadius:12,marginBottom:10,background:T.orange,color:"#000",fontSize:13}}>
+        🏁 Bill Remaining Contract · {"$"+contractLeft.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2})}
+      </button>}
 
       {lines.length===0&&<div style={{...cardS,textAlign:"center",padding:"24px",color:T.muted,fontSize:12,marginBottom:10}}>
         No lines yet. Add them by hand, or pull {mfgJob?"unbilled shop labor":"from approved dailies and signed T&M tickets"}.
