@@ -3158,6 +3158,14 @@ const RL_REPORTS=[
        .sort((a,b)=>(b.late||0)-(a.late||0)||(b.open||0)-(a.open||0));
      return{columns:[{k:"job",l:"Job"},{k:"division",l:"Division"},{k:"no",l:"RFI #"},{k:"q",l:"Question"},{k:"status",l:"Status"},{k:"submitted",l:"Submitted",t:"date"},{k:"due",l:"Due",t:"date"},{k:"open",l:"Days open",t:"days",nosum:true},{k:"late",l:"Days late",t:"days",warn:true,nosum:true},{k:"court",l:"Ball in court"}],rows};
    }},
+  {id:"job_profit",group:"Money",icon:"🏁",label:"Job profit & loss",
+   desc:"Completed jobs with their final revenue, cost, profit and margin (cost at billing rates for now). Projected profit for open jobs is on each job's Job Cost tab.",
+   filters:["division","job"],
+   async run(f,ctx){
+     const projs=rlProjects(ctx,f).filter(p=>p.completed_at&&p.final_revenue!=null);
+     const rows=projs.map(p=>{const rev=rlNum(p.final_revenue),cost=rlNum(p.final_cost),pr=rev-cost;return{job:rlJobName(p),client:p.client||"",division:p.division,type:p.job_type||"",done:String(p.completed_at).slice(0,10),rev,cost,profit:pr,margin:rev>0?Math.round(pr/rev*1000)/10:null};}).sort((a,b)=>(b.done||"").localeCompare(a.done||""));
+     return{columns:[{k:"job",l:"Job"},{k:"client",l:"Client"},{k:"division",l:"Division"},{k:"type",l:"Type"},{k:"done",l:"Completed",t:"date"},{k:"rev",l:"Revenue",t:"money"},{k:"cost",l:"Cost",t:"money"},{k:"profit",l:"Profit",t:"money",warn:"neg"},{k:"margin",l:"Margin %",nosum:true}],rows};
+   }},
   {id:"warranty",group:"Operations",icon:"🛡️",label:"Warranties",
    desc:"Jobs under warranty, ending soon, or ended — from the last day on site, with days left.",
    filters:["division","job"],
@@ -5211,6 +5219,7 @@ function JobCard({p,onSelect,divColor}){
           {p.work_order&&<span style={pill(T.muted)}>PO: {p.work_order}</span>}
           <span style={pill(p.job_type==="Contract"?T.blue:T.orange)}>{p.job_type||"T&M"}</span>
           <span style={pill(isArchived?T.muted:T.green)}>{isArchived?"Archived":"Active"}</span>
+          {p.completed_at&&p.final_revenue!=null&&(()=>{const pr=(parseFloat(p.final_revenue)||0)-(parseFloat(p.final_cost)||0);return <span style={pill(pr>=0?T.green:T.red)}>🏁 {pr>=0?"Profit":"Loss"} {pMoney(pr)}</span>;})()}
           {(()=>{const w=warrantyInfo(p);if(!w||w.none)return null;const m=WARRANTY_META[w.status];return <span style={pill(m.c)}>{m.i} {w.status==="ended"?"Warranty ended":`Warranty to ${fmtDate(w.end)}`}</span>;})()}
         </div>
         <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr 1fr",gap:6,marginBottom:10}}>
@@ -9175,11 +9184,13 @@ function WarrantyWatch({user}){
   return null;
 }
 
-function InfoTab({project,user,onEdit,onArchive,onDelete}){
+function InfoTab({project,user,onEdit,onArchive,onDelete,onComplete}){
   return(<div>
     <div style={cardS}>{[["Division",project.division],["Client",project.client],["Location",project.location],["AFE No.",project.afe],["Work Order",project.work_order],["Start Date",fmtDate(project.start_date)],["Status",project.status],["Created By",project.created_by]].map(([l,v])=>v?(<div key={l} style={{display:"flex",justifyContent:"space-between",padding:"11px 0",borderBottom:`1px solid ${T.border}`}}><span style={{fontSize:13,color:T.muted}}>{l}</span><span style={{fontSize:13,fontWeight:600}}>{v}</span></div>):null)}</div>
     {project.notes&&<div style={{...cardS,marginTop:12}}><div style={{fontSize:11,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",marginBottom:8}}>Notes</div><div style={{fontSize:14,color:T.sub,lineHeight:1.6}}>{project.notes}</div></div>}
+    {project.completed_at&&project.final_revenue!=null&&can(user,"billing")&&<div style={{marginTop:12}}><JobProfitCard project={project}/></div>}
     <WarrantyCard project={project}/>
+    {project.status==="active"&&onComplete&&can(user,"edit_job")&&<button onClick={onComplete} style={{...primBtn,width:"100%",borderRadius:12,marginTop:12,background:T.green,color:"#000"}}>🏁 Complete Job</button>}
     {can(user,"edit_job")&&<div style={{marginTop:16,display:"flex",flexDirection:"column",gap:10}}><button onClick={onEdit} style={{...ghostBtn,width:"100%",textAlign:"center"}}>✏️ Edit Job</button><button onClick={onArchive} style={{...ghostBtn,width:"100%",textAlign:"center",color:T.muted}}>{project.status==="active"?"📦 Archive Job":"♻️ Restore Job"}</button><button onClick={onDelete} style={{...dangerBtn}}>🗑 Delete Job Permanently</button></div>}
   </div>);
 }
@@ -16389,7 +16400,7 @@ function ProjectDetail({project:initP,user,onBack,onProjectUpdated,isOnline=true
     }catch(e){setErr(e.message||"Save failed");}
     setProjSaving(false);
   }
-  const [archiving,setArchiving]=useState(false);
+  const [archiving,setArchiving]=useState(false);const [completing,setCompleting]=useState(false);
   async function archiveProject(){
     if(project.status==="active"){setArchiving(true);return;}
     if(!window.confirm("Restore this job to the Active list?"))return;await updateProject({status:"active"});onBack();
@@ -16517,7 +16528,8 @@ function ProjectDetail({project:initP,user,onBack,onProjectUpdated,isOnline=true
         {!loading&&tab==="schedule" &&can(user,"schedule")    &&<ScheduleTab projectId={project.id} user={user} onErr={setErr}/>}
         {!loading&&tab==="photos"   &&can(user,"photos")      &&<PhotosTab projectId={project.id} photos={photos} onRefresh={()=>load(true)} onErr={setErr}/>}
         {!loading&&tab==="weather"  &&can(user,"weather")     &&<WeatherTab projectId={project.id} project={project} weather={weather} onRefresh={()=>load(true)} onErr={setErr}/>}
-        {!loading&&tab==="info"     &&<InfoTab project={project} user={user} onEdit={()=>setEditProject(true)} onArchive={archiveProject} onDelete={deleteProject}/>}
+        {!loading&&tab==="info"     &&<InfoTab project={project} user={user} onEdit={()=>setEditProject(true)} onArchive={archiveProject} onDelete={deleteProject} onComplete={()=>setCompleting(true)}/>}
+        {completing&&<CompleteJobDialog project={project} user={user} onClose={()=>setCompleting(false)} onGoBilling={visibleTabs.some(t=>t.id==="billing")?()=>{setCompleting(false);setTab("billing");}:null} onDone={(u)=>{setCompleting(false);setProject(u);onProjectUpdated&&onProjectUpdated(u);onBack();}}/>}
         {archiving&&<ArchiveJobDialog project={project} onClose={()=>setArchiving(false)} onDone={(u)=>{setArchiving(false);setProject(u);onProjectUpdated&&onProjectUpdated(u);onBack();}}/>}
       </div>
     </div>
@@ -23724,6 +23736,148 @@ function BillingTab({project,user,onErr}){
    Hours and dollars on a job for a date range, built from the daily reports, T&M
    tickets, subs and vendor invoices. Labor / equipment / materials are valued at the
    division rate sheet, the same way the reports price them. */
+/* ── Job profit ──
+   Revenue: Contract jobs = contract + approved change orders (or what was
+   billed, if more). T&M jobs = what was billed (or the logged work, if more).
+   Cost: for now, the logged work at RATE SHEET rates (labor, per diem,
+   equipment, rentals, materials, subs from daily reports + T&M tickets) plus
+   approved vendor invoices that weren't already put onto a report/ticket.
+   Because rate-sheet rates are above what AIME actually pays, real profit is
+   higher than this shows — swap in true cost rates later. */
+const PROFIT_COST_BASIS="billing rates";
+async function loadJobProfit(project){
+  const id=project.id;
+  const [reps,tix,ap,cos,inv,pa]=await Promise.all([
+    sb(`/daily_reports_light?project_id=eq.${id}&select=*`).catch(()=>API.reports.forProject(id).catch(()=>[])),
+    API.tmTickets.forProject(id).catch(()=>[]),
+    sb(`/ap_invoices?project_id=eq.${id}&select=*`).catch(()=>[]),
+    API.changeOrders.forProject(id).catch(()=>[]),
+    API.invoices.forProject(id).catch(()=>[]),
+    API.payApps.forProject(id).catch(()=>[]),
+  ]);
+  const div=rateDivOf(project);
+  const R=(reps||[]).filter(r=>r.status!=="archived");const Tk=(tix||[]).filter(t=>t.status!=="void");
+  const c={labor:0,perdiem:0,equip:0,rental:0,mats:0,subs:0,tm:0,ap:0,hrs:0};
+  R.forEach(r=>{const t=reportTotals(r,div);c.hrs+=t.labor_hrs;c.labor+=t.labor-t.perdiem;c.perdiem+=t.perdiem;c.equip+=t.equip;c.rental+=t.rental;c.mats+=t.mats;c.subs+=(r.subcontractors||[]).reduce((s,x)=>s+subLineTotal(x),0);});
+  Tk.forEach(t=>{c.tm+=parseFloat(t.grand_total)||0;});
+  const apOk=(ap||[]).filter(a=>AP_BILLABLE_STATUSES.includes(a.status));
+  apOk.filter(a=>!a.billed_source_id).forEach(a=>{c.ap+=parseFloat(a.amount)||0;});   // on a report/ticket already = counted there
+  const cost=c.labor+c.perdiem+c.equip+c.rental+c.mats+c.subs+c.tm+c.ap;
+  const isContract=project.job_type==="Contract";
+  const approvedCO=(cos||[]).filter(x=>x.status==="Approved").reduce((s,x)=>s+(parseFloat(x.amount)||0),0);
+  const contract=(parseFloat(project.contract_value)||0)+approvedCO;
+  const invoiced=(inv||[]).filter(i=>!["draft","void"].includes(i.status)).reduce((s,i)=>s+(parseFloat(i.total)||0),0);
+  const payAppStored=(pa||[]).reduce((m,a)=>Math.max(m,parseFloat(a.completed_stored)||0),0);
+  const billed=Math.max(invoiced,payAppStored);
+  const revenue=isContract?Math.max(contract,billed):Math.max(billed,cost);
+  const profit=revenue-cost;
+  const checks={
+    reportsOpen:R.filter(r=>!["approved","billed"].includes(r.status)).length,
+    reportsUnsigned:R.filter(r=>!r.inspector_signature).length,
+    ticketsUnsigned:Tk.filter(t=>!t.client_signature).length,
+    ticketsUnbilled:Tk.filter(t=>!t.invoiced).length,
+    apWaiting:(ap||[]).filter(a=>!AP_BILLABLE_STATUSES.includes(a.status)&&a.status!=="rejected").length,
+    drafts:(inv||[]).filter(i=>i.status==="draft").length,
+    unbilled:isContract?Math.max(0,contract-billed):Math.max(0,cost-billed),
+  };
+  return{isContract,contract,approvedCO,billed,revenue,cost,profit,margin:revenue>0?profit/revenue*100:0,c,checks,reports:R.length,tickets:Tk.length};
+}
+const pMoney=(n)=>(n<0?"-":"")+"$"+Math.abs(Number(n||0)).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+function ProfitSummary({pf,final,title}){
+  const good=pf.profit>=0;const col=good?T.green:T.red;
+  const lines=[["Labor",pf.c.labor],["Per diem",pf.c.perdiem],["Equipment",pf.c.equip],["Rentals",pf.c.rental],["Materials (on reports)",pf.c.mats],["Subcontractors",pf.c.subs],["T&M tickets",pf.c.tm],["Vendor invoices (not on a report)",pf.c.ap]].filter(([,v])=>v);
+  return(<div style={{...cardS,borderLeft:`3px solid ${col}`,marginBottom:12}}>
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10,gap:8}}>
+      <div style={{fontSize:11,color:T.muted,textTransform:"uppercase",letterSpacing:"1px",fontWeight:800}}>{title||(final?"🏁 Final profit & loss":"📈 Projected profit")}</div>
+      <span style={pill(col)}>{good?"Profit":"Loss"} · {pf.margin.toFixed(1)}%</span>
+    </div>
+    <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8,marginBottom:10}}>
+      {[["Revenue",pf.revenue,T.text],["Cost",pf.cost,T.yellow],[good?"Profit":"Loss",pf.profit,col]].map(([l,v,c])=>(
+        <div key={l} style={{background:T.bg,borderRadius:10,padding:"9px 10px"}}><div style={{fontSize:16,fontWeight:900,color:c}}>{pMoney(v)}</div><div style={{fontSize:9.5,color:T.muted,textTransform:"uppercase",letterSpacing:"0.8px",marginTop:2}}>{l}</div></div>))}
+    </div>
+    <div style={{fontSize:12,color:T.sub,lineHeight:1.6}}>
+      <div>{pf.isContract?`Contract ${pMoney(pf.contract)}${pf.approvedCO?` (incl. ${pMoney(pf.approvedCO)} approved COs)`:""} · billed ${pMoney(pf.billed)}`:`T&M job · billed ${pMoney(pf.billed)}`}</div>
+      {lines.map(([l,v])=><div key={l} style={{display:"flex",justifyContent:"space-between",borderTop:`1px solid ${T.border}`,padding:"3px 0"}}><span style={{color:T.muted}}>{l}</span><span>{pMoney(v)}</span></div>)}
+    </div>
+    <div style={{fontSize:10.5,color:T.muted,marginTop:8,lineHeight:1.5}}>Cost uses {PROFIT_COST_BASIS} for labor and equipment until real cost rates are set up, so actual profit is higher than shown.</div>
+  </div>);
+}
+function JobProfitCard({project}){
+  const [pf,setPf]=useState(null);
+  useEffect(()=>{let a=true;loadJobProfit(project).then(x=>a&&setPf(x)).catch(()=>{});return()=>{a=false;};},[project.id]);
+  const snap=project.final_revenue!=null&&project.completed_at;
+  if(snap){
+    const rev=parseFloat(project.final_revenue)||0,cost=parseFloat(project.final_cost)||0,pr=rev-cost;
+    return <ProfitSummary final pf={{...(pf||{c:{},isContract:project.job_type==="Contract",contract:0,approvedCO:0,billed:0}),c:pf?pf.c:{},revenue:rev,cost,profit:pr,margin:rev>0?pr/rev*100:0}} title={`🏁 Final profit & loss · completed ${fmtDate(String(project.completed_at).slice(0,10))}`}/>;
+  }
+  if(!pf)return null;
+  return <ProfitSummary pf={pf}/>;
+}
+/* "Complete Job": checklist → final P&L snapshot → archived with warranty. */
+function CompleteJobDialog({project,user,onClose,onDone,onGoBilling}){
+  const [pf,setPf]=useState(null);const [err,setErr]=useState("");const [busy,setBusy]=useState(false);
+  const [billingDone,setBillingDone]=useState(false);const [date,setDate]=useState(today());const [months,setMonths]=useState(String(WARRANTY_DEFAULT_MONTHS));
+  useEffect(()=>{(async()=>{
+    try{setPf(await loadJobProfit(project));}catch(e){setErr(e.message);}
+    try{const [r,t]=await Promise.all([
+      sb(`/daily_reports_light?project_id=eq.${project.id}&select=date&order=date.desc&limit=1`).catch(()=>[]),
+      sb(`/tm_tickets?project_id=eq.${project.id}&select=ticket_date&order=ticket_date.desc&limit=1`).catch(()=>[])]);
+      const d=[r&&r[0]&&r[0].date,t&&t[0]&&t[0].ticket_date].filter(Boolean).map(x=>String(x).slice(0,10)).sort().pop();if(d)setDate(d);}catch(e){}
+  })();},[project.id]);
+  async function complete(){
+    setBusy(true);setErr("");
+    const m=parseInt(months);
+    const body={status:"archived",completed_at:new Date().toISOString(),completed_by:user.name,final_revenue:Math.round(pf.revenue*100)/100,final_cost:Math.round(pf.cost*100)/100,final_profit:Math.round(pf.profit*100)/100,
+      last_day_on_site:date||null,warranty_months:isNaN(m)?WARRANTY_DEFAULT_MONTHS:m,warranty_notified_at:null};
+    try{
+      let res;
+      try{res=await API.projects.update(project.id,body);}
+      catch(e){
+        if(!/completed_at|final_|last_day_on_site|warranty|42703|column/i.test(String(e.message)))throw e;
+        res=await API.projects.update(project.id,{status:"archived"});
+        aimeToast("Job archived, but the final profit and warranty weren't saved — run job_complete_migration.sql (and warranty_migration.sql) in Supabase.",{kind:"error"});
+      }
+      onDone(Array.isArray(res)?res[0]:res||{...project,...body});
+    }catch(e){setErr(e.message);setBusy(false);}
+  }
+  const row=(ok,label,detail,action)=>(<div style={{display:"flex",gap:10,alignItems:"flex-start",padding:"8px 0",borderBottom:`1px solid ${T.border}`}}>
+    <span style={{fontSize:15,lineHeight:1.2}}>{ok?"✅":"⚠️"}</span>
+    <div style={{flex:1,minWidth:0}}><div style={{fontSize:13,fontWeight:700,color:ok?T.text:T.yellow}}>{label}</div>{detail&&<div style={{fontSize:11.5,color:T.muted,marginTop:2}}>{detail}</div>}</div>
+    {action}</div>);
+  const k=pf&&pf.checks;
+  return(<div onClick={onClose} style={{position:"fixed",inset:0,zIndex:400,background:"rgba(0,0,0,0.8)",display:"flex",alignItems:"flex-start",justifyContent:"center",padding:16,overflowY:"auto"}}>
+    <div onClick={e=>e.stopPropagation()} style={{...cardS,width:"100%",maxWidth:520,padding:20,margin:"20px 0"}}>
+      <div style={{fontSize:17,fontWeight:900,color:T.text,marginBottom:4}}>🏁 Complete {project.name}</div>
+      <div style={{fontSize:12.5,color:T.muted,marginBottom:12,lineHeight:1.5}}>Check the list, then complete the job. It records the final profit, starts the warranty, and moves the job to Archived.</div>
+      {!pf&&!err&&<Spinner/>}
+      {pf&&<>
+        <div style={{marginBottom:12}}>
+          {row(!k.reportsOpen,k.reportsOpen?`${k.reportsOpen} daily report${k.reportsOpen===1?"":"s"} not approved`:"All daily reports approved",k.reportsUnsigned?`${k.reportsUnsigned} without an inspector signature`:pf.reports?"All signed":null)}
+          {pf.tickets>0&&row(!k.ticketsUnsigned&&!k.ticketsUnbilled,k.ticketsUnbilled?`${k.ticketsUnbilled} T&M ticket${k.ticketsUnbilled===1?"":"s"} not billed`:"All T&M tickets billed",k.ticketsUnsigned?`${k.ticketsUnsigned} not signed by the customer`:"All signed")}
+          {row(k.unbilled<0.01&&!k.drafts,k.unbilled>=0.01?`${pMoney(k.unbilled)} not billed yet`:"Everything is billed",k.drafts?`${k.drafts} draft invoice${k.drafts===1?"":"s"} not sent`:pf.isContract?`Contract ${pMoney(pf.contract)} · billed ${pMoney(pf.billed)}`:null,
+            (k.unbilled>=0.01||k.drafts)&&onGoBilling?<button onClick={onGoBilling} style={{...ghostBtn,padding:"6px 10px",fontSize:11.5,flexShrink:0}}>Go to Billing</button>:null)}
+          {row(!k.apWaiting,k.apWaiting?`${k.apWaiting} vendor invoice${k.apWaiting===1?"":"s"} still waiting on approval`:"No vendor invoices waiting",k.apWaiting?"Their cost isn't in the profit until they're approved.":null)}
+        </div>
+        <ProfitSummary pf={pf} title="🏁 Final profit & loss (preview)"/>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:12}}>
+          <div><label style={lbl}>Last day on site</label><input type="date" value={date} onChange={e=>setDate(e.target.value)} style={inp}/></div>
+          <div><label style={lbl}>Warranty</label><select value={months} onChange={e=>setMonths(e.target.value)} style={inpSel}>
+            {[["12","1 year"],["18","18 months"],["24","2 years"],["6","6 months"],["0","No warranty"]].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></div>
+        </div>
+        <label style={{display:"flex",gap:10,alignItems:"flex-start",fontSize:13,color:T.text,cursor:"pointer",marginBottom:14,lineHeight:1.45}}>
+          <input type="checkbox" checked={billingDone} onChange={e=>setBillingDone(e.target.checked)} style={{marginTop:2,width:18,height:18}}/>
+          <span>All billing for this job is complete{k.unbilled>=0.01?<span style={{color:T.yellow}}> — {pMoney(k.unbilled)} still shows as unbilled</span>:null}</span>
+        </label>
+      </>}
+      {err&&<div style={{color:T.red,fontSize:12,marginBottom:8}}>{err}</div>}
+      <div style={{display:"flex",gap:8}}>
+        <button onClick={complete} disabled={busy||!pf||!billingDone||!date} style={{...primBtn,flex:2,borderRadius:12,opacity:busy||!pf||!billingDone||!date?0.45:1}}>{busy?"Completing…":"🏁 Complete job"}</button>
+        <button onClick={onClose} style={{...ghostBtn,flex:1,borderRadius:12}}>Cancel</button>
+      </div>
+    </div>
+  </div>);
+}
+
 function JobCostView({project,user,onErr}){
   const [reports,setReports]=useState([]);const [tickets,setTickets]=useState([]);const [ap,setAp]=useState([]);const [cos,setCos]=useState([]);const [loading,setLoading]=useState(true);
   const monthStart=(d)=>{const x=new Date(d);return `${x.getFullYear()}-${String(x.getMonth()+1).padStart(2,"0")}-01`;};
@@ -23782,10 +23936,12 @@ ${wkeys.map(k=>{const x=workers[k];return`<tr><td>${esc(k)}</td><td>${esc(x.cls)
     w.document.close();setTimeout(()=>{w.focus();w.print();},350);
   }
   if(loading)return <Spinner/>;
+  const profitCard=<JobProfitCard project={project}/>;
   const card=(l,v,c,sub)=>(<div key={l} style={{...cardS,padding:"10px 12px"}}><div style={{fontSize:16,fontWeight:900,color:c||T.text}}>{v}</div><div style={{fontSize:9.5,color:T.muted,textTransform:"uppercase",letterSpacing:"0.8px",marginTop:2}}>{l}</div>{sub&&<div style={{fontSize:10.5,color:T.muted,marginTop:2}}>{sub}</div>}</div>);
   const th={fontSize:9.5,color:T.muted,textTransform:"uppercase",letterSpacing:"0.6px",padding:"6px 8px",textAlign:"right",whiteSpace:"nowrap"};
   const td={fontSize:12,padding:"7px 8px",textAlign:"right",borderTop:`1px solid ${T.border}`,whiteSpace:"nowrap"};
   return(<div>
+    {profitCard}
     <div style={{...cardS,marginBottom:12}}>
       <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"end"}}>
         <div><label style={lbl}>From</label><input type="date" value={from} onChange={e=>setFrom(e.target.value)} style={{...inp,padding:"8px 10px",fontSize:13}}/></div>
