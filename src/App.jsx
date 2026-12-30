@@ -1684,6 +1684,15 @@ function MyHoursScreen({user,onBack,onJobs}){
     if(hrs<=0){setErr("Hours per day must be more than 0.");return;}
     setBusy(true);setErr("");
     try{
+      // Once a PM approves a day, it's final: the employee can't add more time to it.
+      const sorted=[...reqDays].sort();
+      const mineThere=((await API.timeCards.byRange(sorted[0],sorted[sorted.length-1]))||[]).filter(c=>c.worker_name===user.name&&reqDays.includes(c.date));
+      const locked=[...new Set(mineThere.filter(c=>c.status==="approved").map(c=>c.date))].sort();
+      if(locked.length){
+        const fmt=d=>{const [y,m,dd]=d.split("-");return `${+m}/${+dd}`;};
+        setErr(`Your PM already approved ${locked.map(fmt).join(", ")}. Approved days are locked — talk to your PM if something needs to change.`);
+        setBusy(false);return;
+      }
       const division=crew?.division||user.division||null;
       await createTimeOffCards({names:[user.name],type:req.type,days:reqDays,hours:hrs,status:"pending",user,note:req.note.trim(),division,classOf:()=>crew?.classification||user.classification||null});
       const span=reqDays.length===1?reqDays[0]:`${reqDays[0]} – ${reqDays[reqDays.length-1]}`;
